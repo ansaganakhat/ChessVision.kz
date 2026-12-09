@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+*.pt
+*.onnx
+*.engine
+*.mp4
+session.pgn
+*.log
+node_modules/
+dist/

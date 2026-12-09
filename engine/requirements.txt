@@ -1,0 +1,4 @@
+opencv-python>=4.8,<5
+numpy>=1.24,<3
+python-chess>=1.999,<2
+websockets>=12,<16
