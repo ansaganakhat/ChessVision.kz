@@ -56,3 +56,13 @@ The first prototype uses LAB-difference occupancy classification against a captu
 - Add a cryptographically authenticated realtime relay for remote boards and role-based tournament access.
 
 © ChessVision Pro. Developer preview — not certified as a tournament arbiter.
+
+## Post-game Stockfish review
+
+After a game, export `session.pgn` from the local tracker or the dashboard. With Stockfish installed separately:
+
+```bash
+python -m engine.analyze --pgn session.pgn --stockfish "C:/stockfish/stockfish.exe" --depth 12 --output analysis.json
+```
+
+The dashboard's **Analysis → Import analysis JSON** button displays scores, move categories and an evaluation graph when the report matches the current PGN move-by-move. The accuracy formula is an original illustrative centipawn-loss heuristic; it is **not** Chess.com's formula. Stockfish is never exposed to players during a live game.
