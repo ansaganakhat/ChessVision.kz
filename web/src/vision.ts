@@ -168,3 +168,39 @@ export function descriptorDifference(a: Descriptor, b: Descriptor) {
   for (let i = 0; i < a.samples.length; i += 3) if (Math.abs(a.samples[i] - b.samples[i]) > 18) difference++;
   return difference * 3 / a.samples.length;
 }
+
+/** The same camera-space foreground used for occupancy, retained as a sparse per-square mask. */
+export function descriptorForeground(frame: Descriptor, model: VisionModel) {
+  const reference = model.reference.samples;
+  const samples = normalize(frame.samples, reference);
+  return Array.from({ length: 64 }, (_, square) => {
+    const mask = new Uint8Array(sampleCount);
+    for (let p = 0; p < sampleCount; p++) {
+      const at = (square * sampleCount + p) * 3;
+      const y = samples[at] - reference[at];
+      const u = samples[at + 1] - reference[at + 1], v = samples[at + 2] - reference[at + 2];
+      mask[p] = Number(y * y + u * u + v * v > model.threshold * model.threshold);
+    }
+    return mask;
+  });
+}
+
+export function looksEmpty(frame: Descriptor) {
+  let populated = 0;
+  for (let square = 0; square < 64; square++) {
+    const begin = square * sampleCount * 3;
+    const around = [0, 1, 2].map(c => median(rim.map(p => frame.samples[begin + p * 3 + c])));
+    const distance = (p: number) => {
+      const at = begin + p * 3;
+      const y = frame.samples[at] - around[0], u = frame.samples[at + 1] - around[1], v = frame.samples[at + 2] - around[2];
+      return Math.sqrt(y * y + u * u + v * v);
+    };
+    const sorted = rim.map(distance).sort((x, y) => x - y);
+    const threshold = Math.max(24, sorted[Math.floor(sorted.length * 0.8)] + 17);
+    let center = 0;
+    for (let y = 2; y <= 7; y++) for (let x = 2; x <= 7; x++) if (distance(y * step + x) > threshold) center++;
+    if (center >= 14) populated++;
+  }
+  // Some empty textured squares can look like a piece. The subsequent start scan still checks every square.
+  return populated < 4;
+}

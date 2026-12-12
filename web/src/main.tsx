@@ -1,52 +1,653 @@
-import React, {useEffect,useMemo,useRef,useState} from 'react';
-import {createRoot} from 'react-dom/client';
-import {Chess} from 'chess.js';
-import {Chessboard} from 'react-chessboard';
-import {Activity,Camera,ChartNoAxesCombined,CheckCircle2,ChevronLeft,ChevronRight,Clock3,Download,Info,Maximize,Pause,Play,Radio,RotateCcw,Settings2,ShieldCheck,WifiOff,Wifi, Zap, Crosshair, FileDown} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Chess, DEFAULT_POSITION, type Color, type Move, type Square } from 'chess.js';
+import { Chessboard } from 'react-chessboard';
+import { Camera, ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, Database, Download, History, Maximize, RotateCcw } from 'lucide-react';
+import { CameraPanel } from './camera-panel';
+import { useCamera } from './camera';
+import { correctClock, makeClock, pauseClock, presets, pressClock, resumeClock, snapshot, type Clock } from './clock';
+import { oriented, squareAt, validCorners, type Orientation, type Point } from './geometry';
+import { readLocale, translator, type Key, type Locale } from './i18n';
+import { MoveTracker, positionPattern, type TrackingState } from './move-tracker';
+import { ReviewPanel } from './review-panel';
+import { DatasetStudio } from './dataset-studio';
+import { GameLibrary } from './game-library';
+import { calibrationKey, download, loadCalibration, newSession, parsePgn, restoreActive, resultOf, saveActive, saveCalibration,
+  saveGame, type GameMode, type SavedCalibration, type Session } from './storage';
+import { useVision } from './use-vision';
+import type { VisionModel } from './vision';
+import type { Scan } from './vision.worker';
+import { ClockFace, Dialog } from './widgets';
 import './style.css';
 
-type EventMsg={type:string;fen?:string;pgn?:string;san?:string;uci?:string;ply?:number;confidence?:number;timestamp?:string;camera?:{fps?:number;width?:number;height?:number;calibrated?:boolean};message?:string;};
-type Ply={san:string,fen:string,color:'w'|'b',number:number};
-type ReviewMove={ply:number;san:string;white_eval_cp:number;loss_cp:number;accuracy:number;classification:string};
-type Review={schema_version:number;method:string;white_accuracy:number|null;black_accuracy:number|null;moves:ReviewMove[]};
-const samples=[{name:'Italian Game',moves:['e4','e5','Nf3','Nc6','Bc4','Bc5','c3','Nf6','d3','d6','O-O','O-O','Re1','a6','Bb3','Ba7','h3','h6','Nbd2','Re8']},{name:'Queen\'s Gambit',moves:['d4','d5','c4','e6','Nc3','Nf6','Bg5','Be7','e3','O-O','Nf3','h6','Bh4','b6']},{name:'Sicilian Defense',moves:['e4','c5','Nf3','d6','d4','cxd4','Nxd4','Nf6','Nc3','a6','Be3','e5']}];
-function makeGame(moves:string[]){const g=new Chess();for(const m of moves)g.move(m);return g;}
-const DEMO=makeGame(samples[0].moves);
-const initial=DEMO.fen();
-function obtainPositions(pgn:string){const x=new Chess();x.loadPgn(pgn);const h=x.history({verbose:true});const g=new Chess();const list:Ply[]=[];for(const m of h){g.move(m.san);list.push({san:m.san,fen:g.fen(),color:m.color,number:Math.floor(list.length/2)+1});}return list;}
-function clockText(s:number){const sec=Math.max(0,Math.floor(s));return `${String(Math.floor(sec/60)).padStart(2,'0')}:${String(sec%60).padStart(2,'0')}`;}
-const wsUrl=(import.meta.env.VITE_CHESSVISION_WS as string||'').trim();
-function App(){
- const [game,setGame]=useState(new Chess(initial));const [records,setRecords]=useState<Ply[]>(()=>obtainPositions(DEMO.pgn()));const [step,setStep]=useState(-1);
- const [mode,setMode]=useState<'demo'|'live'|'manual'>('demo');const [connected,setConnected]=useState(false);
- const [alert,setAlert]=useState('Demo mode: use the moves panel or start a local game.');const [camera,setCamera]=useState({fps:0,width:0,height:0,calibrated:false});
- const [wTime,setWTime]=useState(300);const [bTime,setBTime]=useState(300);const [clockRunning,setClockRunning]=useState(false);const [boardFlipped,setBoardFlipped]=useState(false);
- const [review,setReview]=useState<Review|null>(null);const [selectedTab,setSelectedTab]=useState<'moves'|'analysis'|'diagnostics'>('moves');const [showInfo,setShowInfo]=useState(false);
- const socket=useRef<WebSocket|null>(null);const lastTick=useRef<number>(0);const scroller=useRef<HTMLDivElement|null>(null);
- const liveRef=useRef({records,mode});useEffect(()=>{liveRef.current={records,mode};},[records,mode]);
- const visible=useMemo(()=>{if(step<0)return game.fen();return records[step]?.fen??game.fen();},[step,records,game]);
- const currently=useMemo(()=>{const g=new Chess();try{g.load(visible)}catch{return game;}return g;},[visible,game]);
- const lastMove=useMemo(()=>{if(step>=0)return records[step]?.san||'';return records.at(-1)?.san||'';},[step,records]);
- const status=game.isCheckmate()?'Checkmate':game.isStalemate()?'Stalemate':game.isDraw()?'Draw':game.isCheck()?'Check':`${game.turn()==='w'?'White':'Black'} to move`;
- useEffect(()=>{if(!clockRunning||mode==='demo')return;lastTick.current=performance.now();const id=window.setInterval(()=>{const now=performance.now(),delta=(now-lastTick.current)/1000;lastTick.current=now;if(game.turn()==='w')setWTime(x=>Math.max(0,x-delta));else setBTime(x=>Math.max(0,x-delta));},100);return()=>window.clearInterval(id);},[clockRunning,game,mode]);
- useEffect(()=>{if(mode!=='live'||!wsUrl)return;let ws:WebSocket;try{ws=new WebSocket(wsUrl);socket.current=ws;}catch{setAlert('Invalid WebSocket address');return;}ws.onopen=()=>{setConnected(true);setAlert('Engine connected. Waiting for stable board state.');};ws.onclose=()=>{setConnected(false);setAlert('Engine disconnected. Reconnect by switching modes.');};ws.onerror=()=>{setAlert('Could not reach the engine gateway.');};ws.onmessage=(ev)=>{try{const e:EventMsg=JSON.parse(ev.data);if(e.type==='camera'&&e.camera)setCamera(p=>({...p,...e.camera}));if(e.type==='warning')setAlert(e.message||'Ambiguous move detected; review required.');if(e.type==='state'&&e.pgn){const loaded=new Chess();loaded.loadPgn(e.pgn);setGame(loaded);setRecords(obtainPositions(e.pgn));setStep(-1);}if(e.type==='move'&&e.uci){const old=new Chess();old.loadPgn(liveRef.current.records.map(r=>r.san).reduce((acc,m,i)=>acc+(i%2===0?`${Math.floor(i/2)+1}. `:'')+m+' ','').trim());const move=old.move({from:e.uci.slice(0,2),to:e.uci.slice(2,4),promotion:e.uci.slice(4)||undefined});if(move){setGame(old);setRecords(obtainPositions(old.pgn()));setStep(-1);setAlert(`Move confirmed: ${move.san} · ${Math.round((e.confidence??1)*100)}% confidence`);}}}catch{setAlert('Received an invalid gateway event.');}};return()=>{ws.close();socket.current=null;setConnected(false);};},[mode]);
- function startGame(){setReview(null);setGame(new Chess());setRecords([]);setStep(-1);setMode('manual');setClockRunning(false);setWTime(300);setBTime(300);setAlert('Manual board started. Connect your local engine when ready.');}
- function chooseSample(i:number){setReview(null);const ng=makeGame(samples[i].moves);setGame(ng);setRecords(obtainPositions(ng.pgn()));setStep(-1);setMode('demo');setClockRunning(false);setAlert(`${samples[i].name} loaded. Demo moves are not camera detections.`);}
- function moveManually(source:string,target:string,promotion?:string){if(mode!=='manual'||step>=0)return false;const ng=new Chess(game.fen());try{const m=ng.move({from:source,to:target,promotion:promotion||'q'});if(!m)return false;setGame(ng);setRecords(r=>[...r,{san:m.san,fen:ng.fen(),color:m.color,number:Math.floor(r.length/2)+1}]);return true;}catch{return false;}}
- function back(){setStep(prev=>prev<0?records.length-2:Math.max(0,prev-1));}
- function next(){setStep(prev=>prev>=records.length-2?-1:prev+1);}
- async function importReview(file:File|undefined){if(!file)return;try{const input=JSON.parse(await file.text()) as Review;if(input.schema_version!==1||!Array.isArray(input.moves)||!input.moves.every(m=>typeof m.white_eval_cp==='number'&&typeof m.classification==='string')||input.moves.length!==records.length||input.moves.some((m,i)=>m.san!==records[i].san))throw Error('Analysis must match the current PGN, with valid move data.');setReview(input);setSelectedTab('analysis');setAlert('Stockfish report imported and matched to this game.');}catch(e){setAlert(`Analysis import failed: ${e instanceof Error?e.message:'Invalid file'}`)}}
- function exportPgn(){const data=game.pgn({newline:'\n'});const blob=new Blob([data+'\n'],{type:'application/x-chess-pgn'});const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download='chessvision-game.pgn';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);}
- const rows:Array<[Ply|undefined,Ply|undefined]>=[];for(let i=0;i<records.length;i+=2)rows.push([records[i],records[i+1]]);
- return <div className="app">
- <aside className="sidebar"><div className="brand"><div className="brand-icon">♞</div><div><strong>CHESSVISION</strong><small>PRO / TOURNAMENT SYSTEM</small></div></div><div className="side-label">WORKSPACE</div><button className="nav active"><Activity size={18}/> Live board <span>01</span></button><button className="nav" onClick={()=>setSelectedTab('analysis')}><ChartNoAxesCombined size={18}/> Game review</button><button className="nav" onClick={()=>setSelectedTab('diagnostics')}><Crosshair size={18}/> Calibration & diagnostics</button><div className="side-label second">SYSTEM</div><button className="nav" onClick={()=>setShowInfo(true)}><Settings2 size={18}/> Connection setup</button><div className="side-fill"/><div className="side-system"><span className="small-dot"/> ENGINE STATUS <strong>{connected?'CONNECTED':'OFFLINE'}</strong><small>{mode==='demo'?'Demo data enabled':mode==='manual'?'Local manual mode':'Live engine mode'}</small></div><div className="side-foot">ChessVision Pro · 2026<br/>Built for accurate over-the-board tracking</div></aside>
- <main className="main"><header className="topbar"><div className="breadcrumbs">CHESSVISION <span>/</span> TOURNAMENT CENTER <span>/</span> <b>BOARD 01</b></div><div className="top-actions"><div className="status-pill"><span className={connected?'dot green':'dot amber'}/>{connected?'ENGINE CONNECTED':mode.toUpperCase()+' MODE'}</div><button className="icon-button" onClick={()=>setShowInfo(true)} aria-label="Connection info"><Info size={18}/></button></div></header>
- <div className="page"><div className="page-header"><div><div className="eyebrow">LIVE TOURNAMENT CONTROL</div><h1>Board overview <span className="header-chip">BOARD 01</span></h1><p>Real-time physical chess tracking, move validation and analysis.</p></div><div className="page-buttons"><button className="secondary" onClick={exportPgn}><Download size={17}/> Export PGN</button><button className="primary" onClick={startGame}><Play size={17}/> New game</button></div></div>
- <div className="notice"><ShieldCheck size={18}/><span>{alert}</span></div>
- <div className="layout"><section className="camera-card panel"><div className="panel-head"><div><Camera size={17}/><strong>CAMERA FEED</strong></div><span className="muted-caption">CAM 01 · OVERHEAD VIEW</span></div><div className="camera-view"><div className="camera-placeholder"><div className="target-icon"><Crosshair size={35}/></div><strong>{mode==='live'&&connected?'Waiting for local camera frames':'Local 2K camera'}</strong><p>Camera video remains on your computer.<br/>Only validated moves and diagnostics are sent to this web panel.</p><button className="camera-setup" onClick={()=>setShowInfo(true)}><Settings2 size={15}/> Configure local engine</button></div><div className="camera-badge"><span className="dot amber"/>{camera.calibrated?'CALIBRATED':'NOT CALIBRATED'}</div><div className="cam-corners"><span/><span/><span/><span/></div></div><div className="camera-stats"><span><span className="dot amber"/> {camera.fps?camera.fps.toFixed(1)+' FPS':'NO VIDEO'}</span><span>RESOLUTION <b>{camera.width?`${camera.width} × ${camera.height}`:'—'}</b></span><span>CALIBRATION <b>{camera.calibrated?'READY':'PENDING'}</b></span></div><div className="player-panel"><div className="player-id"><div className="avatar black-avatar">♟</div><div><strong>Black player</strong><small>Player 02 · Black pieces</small></div></div><div className={'timer '+(game.turn()==='b'?'active-timer':'')}>{clockText(bTime)}</div></div><div className="clock-line"><div>CLASSICAL / RAPID / BLITZ <span>5 + 0 DEMO</span></div><div className="clock-controls"><button onClick={()=>setClockRunning(v=>!v)} disabled={mode==='demo'} aria-label={clockRunning?'Pause clock':'Start clock'}>{clockRunning?<Pause size={16}/>:<Play size={16}/>}</button><button onClick={()=>{setWTime(300);setBTime(300);setClockRunning(false)}} aria-label="Reset clocks"><RotateCcw size={16}/></button></div></div><div className="player-panel white-panel"><div className="player-id"><div className="avatar white-avatar">♙</div><div><strong>White player</strong><small>Player 01 · White pieces</small></div></div><div className={'timer '+(game.turn()==='w'?'active-timer':'')}>{clockText(wTime)}</div></div></section>
- <section className="board-column"><div className="board-panel panel"><div className="panel-head"><div><Activity size={17}/><strong>VIRTUAL CHESSBOARD</strong></div><span className="live-small"><span className={connected?'dot green':'dot amber'}/>{mode==='demo'?'DEMO':mode==='manual'?'MANUAL':'LIVE'}</span></div><div className="board-padding"><div className="board-wrap"><Chessboard id="main-board" position={visible} boardOrientation={boardFlipped?'black':'white'} arePiecesDraggable={mode==='manual'&&step<0} onPieceDrop={(src,dst)=>moveManually(src,dst)} customBoardStyle={{borderRadius:'3px',boxShadow:'none'}} customDarkSquareStyle={{backgroundColor:'#73935d'}} customLightSquareStyle={{backgroundColor:'#e8ebd1'}} animationDuration={150}/></div></div><div className="board-toolbar"><div className="turn-indicator"><span className="turn-dot"/> {status}</div><div><button onClick={()=>setBoardFlipped(v=>!v)} title="Flip board"><RotateCcw size={17}/></button><button onClick={()=>setStep(-1)} title="Latest position"><Maximize size={17}/></button></div></div><div className="review-controls"><button disabled={!records.length} onClick={()=>setStep(0)} title="First"><ChevronLeft size={18}/><ChevronLeft size={18}/></button><button disabled={!records.length} onClick={back} title="Previous"><ChevronLeft size={19}/></button><span>{step<0?'CURRENT POSITION':`MOVE ${step+1} / ${records.length}`}</span><button disabled={!records.length} onClick={next} title="Next"><ChevronRight size={19}/></button><button disabled={!records.length} onClick={()=>setStep(-1)} title="Last"><ChevronRight size={18}/><ChevronRight size={18}/></button></div></div><div className="trust-card"><div className="trust-head"><ShieldCheck size={19}/><strong>Accuracy-first move confirmation</strong></div><p>The local engine confirms moves against legal positions. Ambiguous or occluded moves must be reviewed instead of silently guessed.</p><div><span>BOARD STATE</span><strong>{camera.calibrated?'CALIBRATED':'DEMO / NOT CALIBRATED'}</strong></div></div></section>
- <section className="right panel"><div className="tabs"><button onClick={()=>setSelectedTab('moves')} className={selectedTab==='moves'?'selected':''}>Moves</button><button onClick={()=>setSelectedTab('analysis')} className={selectedTab==='analysis'?'selected':''}>Analysis</button><button onClick={()=>setSelectedTab('diagnostics')} className={selectedTab==='diagnostics'?'selected':''}>Diagnostics</button></div>{selectedTab==='moves'?<><div className="move-heading"><div>MOVE</div><div>WHITE</div><div>BLACK</div></div><div className="move-scroll" ref={scroller}>{rows.length?rows.map((r,i)=><div className="move-row" key={i}><span>{i+1}.</span>{r.map((m,j)=><button key={j} className={m&&(step===i*2+j||step<0&&i*2+j===records.length-1)?'highlight-move':''} onClick={()=>setStep(i*2+j)} disabled={!m}>{m?.san||'—'}</button>)}</div>):<div className="empty-message">No moves yet. Start a game.</div>}</div><div className="move-summary"><span>{records.length} half-moves</span><span>LEGAL GAME STATE</span></div></>:selectedTab==='analysis'?<div className="analysis"><h3>Post-game analysis</h3><p>Run Stockfish offline on the exported PGN, then import the matching JSON report. Only available after the game.</p><label className="import-review">Import analysis JSON<input type="file" accept=".json,application/json" onChange={e=>importReview(e.target.files?.[0])}/></label>{review?<><div className="review-scores"><div><small>WHITE ACCURACY</small><strong>{review.white_accuracy??'—'}%</strong></div><div><small>BLACK ACCURACY</small><strong>{review.black_accuracy??'—'}%</strong></div></div><div className="eval-graph"><svg viewBox="0 0 280 100" preserveAspectRatio="none" role="img" aria-label="Stockfish centipawn evaluation by move"><path d="M0 50 H280" stroke="#7b9478" strokeDasharray="3 4" fill="none"/><polyline points={review.moves.map((m,i)=>`${(i/Math.max(1,review.moves.length-1))*280},${50-Math.tanh(m.white_eval_cp/450)*46}`).join(' ')} stroke="#b5e985" strokeWidth="2.5" fill="none"/></svg></div><div className="review-list">{review.moves.map(m=><div key={m.ply}><span>{m.ply}. {m.san}</span><strong>{m.classification}</strong><small>{m.loss_cp} cp</small></div>)}</div><p className="method-note">{review.method}. These figures are not Chess.com accuracy ratings.</p></>:<div className="analysis-preview"><ChartNoAxesCombined size={38}/><strong>Awaiting Stockfish report</strong><small>Run python -m engine.analyze --pgn session.pgn --stockfish PATH_TO_STOCKFISH</small></div>}<div className="analysis-info"><span>Engine</span><b>Local Stockfish (post-game)</b></div><div className="analysis-info"><span>PGN export</span><b>Available</b></div></div>:<div className="diagnostics"><h3>Camera diagnostics</h3><div className="diag"><span>Camera signal</span><b>{camera.fps?'Detected':'Not connected'}</b></div><div className="diag"><span>Capture FPS</span><b>{camera.fps||'—'}</b></div><div className="diag"><span>Calibration</span><b>{camera.calibrated?'Valid':'Pending'}</b></div><div className="diag"><span>Resolution</span><b>{camera.width?`${camera.width} × ${camera.height}`:'—'}</b></div><div className="diag"><span>Gateway</span><b>{connected?'Connected':'Disconnected'}</b></div><div className="analysis-preview"><Crosshair size={28}/><small>Run <code>python -m engine.run</code> on the camera computer to calibrate and monitor the board.</small></div></div>}<div className="right-bottom"><div className="right-bottom-title"><Clock3 size={16}/> SESSION CONTROL</div><label>Mode</label><select value={mode} onChange={e=>{setMode(e.target.value as typeof mode);setClockRunning(false)}}><option value="demo">Demo / Sample games</option><option value="manual">Manual training</option><option value="live">Live external camera</option></select>{mode==='demo'&&<><label>Opening / sample</label><select onChange={e=>chooseSample(Number(e.target.value))}><option value="0">Italian Game</option><option value="1">Queen&apos;s Gambit</option><option value="2">Sicilian Defense</option></select></>}<div className="connection-note">{connected?<Wifi size={14}/>:<WifiOff size={14}/>} {mode==='live'&&!wsUrl?'VITE_CHESSVISION_WS is not configured.':mode==='live'?'Requires an authenticated WSS gateway.':'Sample and manual data stay in the browser.'}</div><button className="pgn-button" onClick={exportPgn}><FileDown size={16}/> Download game PGN</button></div></section></div><footer><span>CHESSVISION PRO · LOCAL AI ENGINE + CLOUD DASHBOARD</span><span><Zap size={13}/> BUILT FOR LOW-LATENCY CHESS TRACKING</span></footer></div></main>
- {showInfo&&<div className="overlay" onClick={()=>setShowInfo(false)}><div className="modal" onClick={e=>e.stopPropagation()}><button className="modal-close" onClick={()=>setShowInfo(false)}>×</button><Radio size={26}/><h2>Connect your 2K USB camera</h2><p>The browser dashboard runs on Vercel, while Python and OpenCV process video on your computer. For remote realtime updates you must configure a secure, authenticated WSS gateway.</p><ol><li>Install Python dependencies: <code>pip install -r engine/requirements.txt</code></li><li>Launch camera calibration: <code>python -m engine.run --camera 1</code></li><li>Choose the four board corners in order: a8, h8, h1, a1.</li><li>Test tracking locally and connect a gateway only after access control is configured.</li></ol><div className="modal-warning"><Info size={16}/> Do not expose an unauthenticated local camera API to the public Internet.</div><button className="primary" onClick={()=>setShowInfo(false)}><CheckCircle2 size={17}/> Understood</button></div></div>}
- </div>;
+const squares = Array.from({ length: 64 }, (_, n) => squareAt(n) as Square);
+const promos = ['q', 'r', 'b', 'n'] as const;
+type Choice = typeof promos[number];
+type InputMove = { from: string; to: string; promotion?: string };
+type Modal = 'newGame' | 'endGame' | 'history' | 'timeControl' | 'correction' | 'corrections' | 'datasetStudio' | null;
+const samples = [
+  ['Italian Game', 'e4 e5 Nf3 Nc6 Bc4 Bc5 c3 Nf6 d3 d6 O-O O-O Re1 a6 Bb3 Ba7 h3 h6 Nbd2 Re8'],
+  ['Queen’s Gambit', 'd4 d5 c4 e6 Nc3 Nf6 Bg5 Be7 e3 O-O Nf3 h6 Bh4 b6'],
+  ['Sicilian Defense', 'e4 c5 Nf3 d6 d4 cxd4 Nxd4 Nf6 Nc3 a6 Be3 e5'],
+];
+const moveKey = (choices: Move[][]) => choices.map(s => s.map(m => m.lan).join(' ')).join('|');
+
+function sampleGame(index: number) {
+  const game = new Chess();
+  for (const san of samples[index][1].split(' ')) game.move(san);
+  game.setHeader('Event', samples[index][0]);
+  return newSession('demo', game, true);
 }
-createRoot(document.getElementById('root')!).render(<React.StrictMode><App/></React.StrictMode>);
+
+function gameStatus(game: Chess, session: Session): Key {
+  if (session.clock.flagged) return 'timeout';
+  if (game.isCheckmate()) return 'mate';
+  if (game.isStalemate()) return 'stalemate';
+  if (game.isThreefoldRepetition()) return 'repetition';
+  if (game.isDrawByFiftyMoves()) return 'fifty';
+  if (game.isInsufficientMaterial()) return 'material';
+  if (session.finished) return 'finished';
+  if (game.isCheck()) return 'check';
+  return game.turn() === 'w' ? 'whiteTurn' : 'blackTurn';
+}
+
+function App() {
+  const [locale, setLocale] = useState<Locale>(readLocale);
+  const t = useMemo(() => translator(locale), [locale]);
+  const [session, setSession] = useState(restoreActive);
+  const current = useRef(session);
+  const [mode, setMode] = useState<GameMode>(session.mode);
+  const [panel, setPanel] = useState<'moves' | 'analysis' | 'diagnostics'>('moves');
+  const [modal, setModal] = useState<Modal>(null);
+  const [ply, setPly] = useState<number | null>(null);
+  const [flipped, setFlipped] = useState(false);
+  const [view, setView] = useState<'normal' | 'spectator' | 'projector'>('normal');
+  const [error, setError] = useState<Key | null>(null);
+  const [phase, setPhase] = useState(0);
+  const [points, setPoints] = useState<Point[]>([]);
+  const [rotation, setRotation] = useState<Orientation>(0);
+  const [model, setModel] = useState<VisionModel | null>(null);
+  const [saved, setSaved] = useState<SavedCalibration | undefined>();
+  const [tracking, setTracking] = useState(false);
+  const tracker = useRef(new MoveTracker());
+  const [trackStatus, setTrackStatus] = useState<TrackingState>('IDLE');
+  const [reading, setReading] = useState(false);
+  const [scanError, setScanError] = useState<Key | null>(null);
+  const [confirmation, setConfirmation] = useState(0);
+  const [candidates, setCandidates] = useState<Move[][]>([]);
+  const latestCandidates = useRef<Move[][]>([]);
+  const [promotion, setPromotion] = useState<InputMove | null>(null);
+  const [selected, setSelected] = useState<Square | null>(null);
+  const [legacyAddress, setLegacyAddress] = useState((import.meta.env.VITE_CHESSVISION_WS as string || '').trim());
+  const [gateway, setGateway] = useState('');
+  const [legacyStatus, setLegacyStatus] = useState<Key | null>(null);
+  const [sample, setSample] = useState(0);
+  const [preset, setPreset] = useState<keyof typeof presets | 'custom'>('Blitz');
+  const [minutes, setMinutes] = useState(session.clock.base / 60_000);
+  const [increment, setIncrement] = useState(session.clock.increment / 1000);
+  const video = useRef<HTMLVideoElement>(null);
+  const camera = useCamera(video);
+  const settings = camera.settings;
+  const cameraKey = settings?.deviceId && settings.width && settings.height ? calibrationKey(settings.deviceId, settings.width, settings.height) : '';
+  const game = useMemo(() => parsePgn(session.pgn), [session.pgn]);
+  const history = useMemo(() => game.history({ verbose: true }), [game]);
+  const cursor = ply ?? history.length;
+  const initialFen = history[0]?.before ?? game.fen();
+  const display = useMemo(() => new Chess(cursor === 0 ? initialFen : history[cursor - 1]?.after ?? game.fen()), [cursor, history, initialFen, game]);
+  const savedFen = useMemo(() => positionPattern(game.fen()), [game]);
+  const cornerOrder = useMemo(() => validCorners(points) ? oriented(points, rotation) : null, [points, rotation]);
+  const wizard = mode === 'browser' && phase >= 1 && phase <= 6;
+  const movable = ply === null && !session.finished && (mode === 'manual' || mode === 'browser' && phase === 7 && !tracking);
+  const clockAvailable = mode !== 'demo' && !session.finished;
+  const boardRef = useRef<HTMLElement>(null);
+
+  function commit(next: Session) {
+    current.current = next;
+    setSession(next);
+  }
+  function changeClock(clock: Clock) {
+    const own = current.current;
+    if (clock.flagged && !own.finished) {
+      const next = parsePgn(own.pgn);
+      const hasPieces = next.board().flat().some(p => p && p.color !== clock.flagged && p.type !== 'k');
+      next.setHeader('Result', !hasPieces ? '1/2-1/2' : clock.flagged === 'w' ? '0-1' : '1-0');
+      commit({ ...own, pgn: next.pgn(), clock, finished: true, updated: new Date().toISOString() });
+      clearCandidates();
+    } else commit({ ...own, clock, updated: new Date().toISOString() });
+  }
+
+  function append(sequence: InputMove[], stamp = performance.now()) {
+    const own = current.current;
+    if (own.finished) return false;
+    try {
+      const next = parsePgn(own.pgn);
+      const records = [...own.records];
+      let clock = snapshot(own.clock, stamp);
+      if (clock.flagged) { changeClock(clock); return false; }
+      for (const proposed of sequence) {
+        if (next.isGameOver()) return false;
+        const { from, to, promotion } = proposed;
+        const move = next.move({ from, to, promotion });
+        if (clock.automatic && clock.since !== null) clock = pressClock(clock, move.color, next.turn(), stamp);
+        else if (!clock.started) clock = { ...clock, active: next.turn() };
+        records.push({ stamp: new Date(performance.timeOrigin + stamp).toISOString(), clock: { ...clock.ms } });
+      }
+      const result = resultOf(next);
+      next.setHeader('Result', result);
+      commit({ ...own, mode, pgn: next.pgn(), records, clock: result === '*' ? clock : pauseClock(clock, stamp),
+        updated: new Date().toISOString(), finished: result !== '*' });
+      setPly(null);
+      setSelected(null);
+      return true;
+    } catch { return false; }
+  }
+
+  function clearCandidates() {
+    if (!latestCandidates.current.length) return;
+    latestCandidates.current = [];
+    setCandidates([]);
+  }
+  const vision = useVision(video, mode === 'browser' && !!settings, cornerOrder, model, wizard && phase >= 2, frame => {
+    if (phase !== 7 || !tracking || current.current.finished) return;
+    const activeGame = current.current.pgn === session.pgn ? game : parsePgn(current.current.pgn);
+    const update = tracker.current.submit(activeGame, frame);
+    setTrackStatus(previous => previous === 'CONFIRMED' && update.state === 'SETTLING' ? previous : update.state);
+    if (update.candidates) {
+      if (moveKey(latestCandidates.current) !== moveKey(update.candidates)) {
+        latestCandidates.current = update.candidates;
+        setCandidates(update.candidates);
+      }
+    } else clearCandidates();
+    if (update.moves && append(update.moves, frame.stamp)) setConfirmation(update.latency ?? 0);
+    if (update.state === 'RECALIBRATION_REQUIRED') setTracking(false);
+  });
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+    try { localStorage.setItem('cv.language', locale); } catch { /* continue in memory */ }
+  }, [locale]);
+  useEffect(() => {
+    if (session.mode === 'demo') return;
+    if (!saveActive(session)) setError('storageFailed');
+    const now = parsePgn(session.pgn);
+    if (session.records.length || session.finished || (now.getHeaders().White ?? '?') !== '?' || (now.getHeaders().Black ?? '?') !== '?' || now.fen() !== DEFAULT_POSITION) {
+      void saveGame(session).catch(() => setError('storageFailed'));
+    }
+  }, [session]);
+  useEffect(() => {
+    const flush = () => { if (current.current.mode !== 'demo') saveActive(current.current); };
+    const visibility = () => { if (document.visibilityState === 'hidden') flush(); };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', visibility);
+    return () => { window.removeEventListener('pagehide', flush); document.removeEventListener('visibilitychange', visibility); };
+  }, []);
+  useEffect(() => {
+    setSaved(undefined);
+    if (!cameraKey) return;
+    let live = true;
+    loadCalibration(cameraKey).then(x => { if (live) setSaved(x); }).catch(() => {});
+    return () => { live = false; };
+  }, [cameraKey]);
+  useEffect(() => {
+    if (settings && !vision.workerError) return;
+    setTracking(false);
+    setReading(false);
+    latestCandidates.current = [];
+    setCandidates([]);
+    if (phase === 7 || !settings && phase > 1) {
+      setTrackStatus('CAMERA_LOST');
+      if (!vision.workerError) setPhase(1);
+    }
+  }, [settings, phase, vision.workerError]);
+  useEffect(() => {
+    if (session.clock.since === null || session.finished) return;
+    const clock = session.clock;
+    const remaining = snapshot(clock, performance.now()).ms[clock.active];
+    const expire = () => {
+      if (current.current.clock !== clock) return;
+      const at = snapshot(clock, performance.now());
+      if (at.flagged) changeClock(at);
+    };
+    const timer = window.setTimeout(expire, Math.max(1, remaining + 2));
+    document.addEventListener('visibilitychange', expire);
+    return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', expire); };
+  }, [session.clock, session.finished]);
+
+  const legacy = useRef({ append });
+  legacy.current = { append };
+  useEffect(() => {
+    if (mode !== 'legacy' || !gateway) return;
+    let socket: WebSocket;
+    try {
+      const url = new URL(gateway);
+      if (url.protocol !== 'wss:' && !(url.protocol === 'ws:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) throw Error();
+      socket = new WebSocket(url);
+    } catch { setLegacyStatus('legacyBad'); return; }
+    socket.onopen = () => setLegacyStatus('legacyOpen');
+    socket.onclose = () => setLegacyStatus('legacyClosed');
+    socket.onerror = () => setLegacyStatus('legacyBad');
+    socket.onmessage = event => {
+      try {
+        const data = JSON.parse(event.data);
+        if (data.type === 'warning') { setLegacyStatus('AMBIGUOUS'); return; }
+        if (data.type === 'state' && typeof data.pgn === 'string') {
+          const next = parsePgn(data.pgn);
+          if (next.pgn() !== current.current.pgn) { commit(newSession('legacy', next)); setPly(null); }
+        }
+        if (data.type === 'move' && /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(data.uci)) {
+          legacy.current.append([{ from: data.uci.slice(0, 2), to: data.uci.slice(2, 4), promotion: data.uci.slice(4) || undefined }]);
+        }
+      } catch { setLegacyStatus('legacyBad'); }
+    };
+    return () => { socket.onmessage = null; socket.onclose = null; socket.onopen = null; socket.onerror = null; socket.close(); };
+  }, [gateway, mode]);
+
+  function changePhase(next: number) {
+    setPhase(next);
+    setScanError(null);
+    setReading(false);
+    if (next !== 7) { setTracking(false); clearCandidates(); }
+  }
+  function resetCalibration() {
+    setPoints([]);
+    setRotation(0);
+    setModel(null);
+    changePhase(settings ? 2 : 1);
+  }
+  function reuse() {
+    if (!saved) return;
+    setPoints(saved.corners);
+    setRotation(saved.rotation);
+    setModel(saved.model);
+    changePhase(5);
+  }
+  function doScan(kind: Scan, begin = false) {
+    setScanError(null);
+    setReading(true);
+    const verifyCurrent = begin || phase === 7 || saved?.model === model;
+    const ok = vision.scan(kind, value => {
+      setReading(false);
+      if (!value.ok) {
+        setScanError(value.error === 'geometry' ? 'autoFailed' : value.error === 'stable' ? 'unstable' : kind === 'empty' ? 'emptyBlocked' : 'scanMismatch');
+        return;
+      }
+      if (value.corners) { setPoints(value.corners); setRotation(0); }
+      if (kind === 'empty') changePhase(4);
+      if (kind === 'start' && value.model) { setModel(value.model); changePhase(5); }
+      if (kind === 'verify' && !begin && phase === 5 && model) {
+        if (cameraKey) {
+          const calibration = { key: cameraKey, corners: points, rotation, model };
+          void saveCalibration(calibration).then(() => setSaved(calibration)).catch(() => setError('storageFailed'));
+        }
+        changePhase(6);
+      }
+      if (kind === 'verify' && (begin || phase === 7)) {
+        setPhase(7);
+        setTracking(true);
+        tracker.current.reset();
+        setTrackStatus('IDLE');
+        setPanel('moves');
+        setPly(null);
+        if (current.current.mode !== 'browser') commit({ ...current.current, mode: 'browser' });
+        requestAnimationFrame(() => boardRef.current?.focus());
+      }
+    }, kind === 'verify' ? verifyCurrent ? savedFen : positionPattern(DEFAULT_POSITION) : undefined);
+    if (!ok) { setReading(false); setScanError('workerFailed'); }
+  }
+
+  function pauseTracking() {
+    setTracking(false);
+    clearCandidates();
+    tracker.current.reset();
+  }
+  function reroute(next: GameMode) {
+    if (next !== 'browser') { camera.stop(); changePhase(0); }
+    pauseTracking();
+    setMode(next);
+    const own = current.current;
+    if (next !== 'demo' && own.mode !== next) commit({ ...own, mode: next, clock: pauseClock(own.clock, performance.now()) });
+    setSelected(null);
+    setPly(null);
+    setGateway('');
+    setLegacyStatus(null);
+  }
+  function openSession(next: Session) {
+    reroute(next.mode);
+    if (next.mode === 'browser') changePhase(0);
+    commit(next);
+    setPanel('moves');
+    setModal(null);
+  }
+  function newGame(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const values = new FormData(e.currentTarget);
+    const choice = values.get('mode') as GameMode;
+    const next = new Chess();
+    for (const [input, header] of [['white', 'White'], ['black', 'Black']]) {
+      const value = String(values.get(input) ?? '').trim();
+      if (value) next.setHeader(header, value.replace(/[\r\n]/g, ' '));
+    }
+    openSession(newSession(choice, next));
+    if (choice === 'browser') changePhase(1);
+  }
+  function finish(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const own = current.current;
+    const next = parsePgn(own.pgn);
+    next.setHeader('Result', String(new FormData(e.currentTarget).get('result')));
+    commit({ ...own, pgn: next.pgn(), clock: pauseClock(own.clock, performance.now()), finished: true, updated: new Date().toISOString() });
+    pauseTracking();
+    setModal(null);
+  }
+  function undo() {
+    const own = current.current;
+    const next = parsePgn(own.pgn);
+    if (!next.undo()) return;
+    next.setHeader('Result', '*');
+    const records = own.records.slice(0, -1);
+    const clock = correctClock(own.clock, records.at(-1)?.clock?.w ?? own.clock.base,
+      records.at(-1)?.clock?.b ?? own.clock.base, next.turn(), performance.now());
+    pauseTracking();
+    commit({ ...own, pgn: next.pgn(), records, clock: pauseClock(clock, performance.now()), finished: false, updated: new Date().toISOString() });
+    setPly(null);
+    setModal(null);
+  }
+  function fromFen(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    try {
+      const fen = String(new FormData(e.currentTarget).get('fen')).trim();
+      const next = new Chess(fen);
+      const headers = game.getHeaders();
+      for (const key of ['White', 'Black']) if (headers[key] && headers[key] !== '?') next.setHeader(key, headers[key]);
+      const replacement = newSession(mode === 'legacy' || mode === 'demo' ? 'manual' : mode, next);
+      pauseTracking();
+      commit(replacement);
+      setMode(replacement.mode);
+      setPly(null);
+      setModal(null);
+    } catch { setError('badFen'); }
+  }
+  function manualMove(source: Square, target: Square) {
+    if (!movable || source === target) return false;
+    const next = parsePgn(current.current.pgn);
+    if (next.moves({ square: source, verbose: true }).some(move => move.to === target && move.promotion)) {
+      setPromotion({ from: source, to: target });
+      return false;
+    }
+    return append([{ from: source, to: target }]);
+  }
+  function clickSquare(square: Square) {
+    if (!movable) return;
+    if (selected && selected !== square && manualMove(selected, square)) return;
+    setSelected(selected === square || game.get(square)?.color !== game.turn() ? null : square);
+  }
+  function seek(position: number) {
+    const n = Math.max(0, Math.min(history.length, position));
+    setPly(n === history.length ? null : n);
+    setSelected(null);
+  }
+  function fullscreen() {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    else void document.documentElement.requestFullscreen?.().catch(() => {});
+  }
+
+  const headers = game.getHeaders();
+  const whiteName = headers.White && headers.White !== '?' ? headers.White : t('white');
+  const blackName = headers.Black && headers.Black !== '?' ? headers.Black : t('black');
+  const styles: Partial<Record<Square, Record<string, string | number>>> = {};
+  const last = history[cursor - 1];
+  if (last) {
+    styles[last.from] = { backgroundColor: '#cfb95191' };
+    styles[last.to] = { backgroundColor: '#cfb951a9' };
+  }
+  if (selected) styles[selected] = { boxShadow: 'inset 0 0 0 4px #ceef90' };
+  if (display.isCheck()) {
+    const king = display.board().flat().find(p => p?.color === display.turn() && p.type === 'k');
+    if (king) styles[king.square] = { backgroundColor: '#b94044d9' };
+  }
+  const rows: Array<{ number: number; w?: number; b?: number }> = [];
+  history.forEach((move, i) => {
+    const number = Number(move.before.split(' ')[5]);
+    if (rows.at(-1)?.number !== number) rows.push({ number });
+    rows.at(-1)![move.color] = i + 1;
+  });
+  const trackingKey = trackStatus === 'RECALIBRATION_REQUIRED' || trackStatus === 'CAMERA_LOST' ? trackStatus :
+    tracking ? trackStatus : 'paused';
+  const diagnostics: Array<[Key, string]> = [
+    ['resolution', settings?.width ? settings.width + ' × ' + settings.height : '—'],
+    ['requestedTrack', settings?.frameRate?.toFixed(1) ?? '—'],
+    ['captureFps', vision.stats.capture ? vision.stats.capture.toFixed(1) : '—'],
+    ['processingFps', cornerOrder && vision.stats.processing ? vision.stats.processing.toFixed(1) : '—'],
+    ['processingMs', cornerOrder && vision.stats.latency ? vision.stats.latency.toFixed(1) + ' ms' : '—'],
+    ['confirmationMs', confirmation ? Math.round(confirmation) + ' ms' : '—'],
+    ['dropped', settings ? String(vision.stats.dropped) : '—'],
+    ['memory', vision.stats.memory ? (vision.stats.memory / (1024 * 1024)).toFixed(1) + ' MiB' : '—'],
+  ];
+  const measures = (items: typeof diagnostics) => <dl className="measurements">{items.map(([key, value]) =>
+    <div key={key}><dt>{t(key)}</dt><dd>{value}</dd></div>)}</dl>;
+  return <div className={'app view-' + view}>
+    <header className="topbar">
+      <div className="wordmark"><svg viewBox="0 0 36 36" width="36" height="36" aria-hidden="true"><rect x="1" y="1" width="34" height="34" rx="8"/><path d="M10 14v-4h4m8 0h4v4m0 8v4h-4m-8 0h-4v-4m5-7h6v6h-6z"/></svg><span>ChessVision <b>Pro</b></span></div>
+      <div className="header-states">
+        <span className="status"><i className={settings ? 'on' : ''}/>{t(settings ? 'live' : camera.opening ? 'opening' : 'offline')}</span>
+        {mode === 'browser' && <span className="status" aria-live="polite"><i className={tracking ? 'on' : ''}/>{t(trackingKey)}</span>}
+      </div>
+      <div className="header-actions">
+        <select aria-label="Language / Тіл / Язык" value={locale} onChange={e => setLocale(e.target.value as Locale)}>
+          <option value="en">English</option><option value="kk">Қазақша</option><option value="ru">Русский</option>
+        </select>
+        <button className="icon-button" onClick={() => { pauseTracking(); setModal('datasetStudio'); }}
+          aria-label={t('datasetStudio')} title={t('datasetStudio')}><Database size={18}/></button>
+        <button className="icon-button" onClick={() => setModal('history')} aria-label={t('history')} title={t('history')}><History size={18}/></button>
+      </div>
+    </header>
+    {view !== 'normal' && <button className="exit-view" onClick={() => setView('normal')}>{t('exitView')}</button>}
+    <main>
+      <div className="workspace-heading">
+        <div><h1>{t('board')}</h1><p>{whiteName} <span> / </span> {blackName}</p></div>
+        <div className="button-row">
+          <label className="inline mode-select"><span>{t('mode')}</span><select aria-label={t('mode')} value={mode} onChange={e => {
+            const next = e.target.value as GameMode;
+            if (next === 'demo') openSession(sampleGame(sample));
+            else if (session.mode === 'demo') openSession(newSession(next));
+            else reroute(next);
+          }}>
+            {(['browser', 'manual', 'demo', 'legacy'] as const).map(x => <option key={x} value={x}>{t(x)}</option>)}
+          </select></label>
+          <button onClick={() => download('chessvision.pgn', game.pgn() + '\n', 'application/x-chess-pgn')}><Download size={16}/>{t('exportPgn')}</button>
+          <button className="primary" onClick={() => setModal('newGame')}>{t('newGame')}</button>
+        </div>
+      </div>
+      {error && <p role="alert" className="notice negative">{t(error)} <button className="quiet" onClick={() => setError(null)}>{t('close')}</button></p>}
+      <div className={'workspace' + (wizard ? ' setup-workspace' : '')}>
+        <div className="left-column">
+          <div hidden={mode !== 'browser'}><CameraPanel t={t} camera={camera} video={video} rectified={vision.canvas} phase={phase}
+            setPhase={changePhase} points={points} setPoints={setPoints} rotation={rotation} setRotation={setRotation}
+            saved={!!saved} onReuse={reuse} trackReady={!!model} scan={doScan} scanning={reading}
+            error={vision.workerError ? 'workerFailed' : scanError} start={() => doScan('verify', true)} reset={resetCalibration}
+            abort={() => { camera.stop(); changePhase(0); }}/></div>
+          {mode === 'demo' && <section className="panel side-content demo-pane"><label>{t('sample')}<select value={sample} onChange={e => {
+            const n = Number(e.target.value); setSample(n); openSession(sampleGame(n));
+          }}>{samples.map(([name], i) => <option key={name} value={i}>{name}</option>)}</select></label></section>}
+          {mode === 'legacy' && <section className="panel side-content">
+            <h2>{t('legacy')}</h2><p className="help">{t('legacyHelp')}</p>
+            <form onSubmit={e => { e.preventDefault(); setGateway(legacyAddress); }}>
+              <label>{t('legacyUrl')}<input value={legacyAddress} onChange={e => setLegacyAddress(e.target.value)} type="url" required/></label>
+              <div className="button-row"><button type="submit">{t('connect')}</button>
+                {gateway && <button type="button" onClick={() => { setGateway(''); setLegacyStatus('legacyClosed'); }}>{t('stop')}</button>}</div>
+            </form>
+            {legacyStatus && <p role="status">{t(legacyStatus)}</p>}
+          </section>}
+          {mode === 'browser' && !wizard && <section className="panel compact">
+            <div className="panel-heading"><h2>{t('diagnostics')}</h2><Camera size={16}/></div>
+            {measures(diagnostics.slice(0, 4))}
+          </section>}
+        </div>
+
+        <section className="board-column" ref={boardRef} tabIndex={0} aria-label={t('board')} onKeyDown={e => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); seek(cursor + (e.key === 'ArrowLeft' ? -1 : 1)); }
+        }}>
+          <ClockFace clock={session.clock} color="b" name={blackName} t={t}/>
+          <div className="board-frame"><Chessboard id="chessvision-board" position={display.fen()} boardOrientation={flipped ? 'black' : 'white'}
+            arePiecesDraggable={movable && view === 'normal'} onPieceDrop={manualMove} onSquareClick={view === 'normal' ? clickSquare : undefined}
+            customDarkSquareStyle={{ backgroundColor: '#6d8e59' }} customLightSquareStyle={{ backgroundColor: '#e8e9ce' }}
+            customSquareStyles={styles} animationDuration={155}/></div>
+          <ClockFace clock={session.clock} color="w" name={whiteName} t={t}/>
+          <div className="board-actions">
+            <span className={'position-status' + (game.isCheck() || session.clock.flagged ? ' warning' : '')} role="status">{t(gameStatus(game, session))}</span>
+            <div className="button-row">
+              <button className="icon-button" title={t('flip')} aria-label={t('flip')} onClick={() => setFlipped(!flipped)}><RotateCcw size={17}/></button>
+              <button className="icon-button" title={t('fullscreen')} aria-label={t('fullscreen')} onClick={fullscreen}><Maximize size={17}/></button>
+            </div>
+          </div>
+          <nav className="replay" aria-label={t('moves')}>
+            <button aria-label={t('first')} title={t('first')} disabled={cursor === 0} onClick={() => seek(0)}><ChevronFirst size={19}/></button>
+            <button aria-label={t('previous')} title={t('previous')} disabled={cursor === 0} onClick={() => seek(cursor - 1)}><ChevronLeft size={19}/></button>
+            <span className="mono">{cursor} / {history.length}</span>
+            <button aria-label={t('nextMove')} title={t('nextMove')} disabled={cursor === history.length} onClick={() => seek(cursor + 1)}><ChevronRight size={19}/></button>
+            <button aria-label={t('last')} title={t('last')} disabled={cursor === history.length} onClick={() => seek(history.length)}><ChevronLast size={19}/></button>
+          </nav>
+          {movable && <details className="keyboard-move"><summary>{t('selectSquare')}</summary>
+            <form className="button-row" onSubmit={e => {
+              e.preventDefault();
+              const fields = new FormData(e.currentTarget);
+              manualMove(fields.get('from') as Square, fields.get('to') as Square);
+            }}><label>{t('first')}<select name="from">{squares.map(s => <option key={s}>{s}</option>)}</select></label>
+              <label>{t('nextMove')}<select name="to">{squares.map(s => <option key={s}>{s}</option>)}</select></label>
+              <button type="submit">{t('apply')}</button></form></details>}
+        </section>
+        <aside className="right-column">
+          <section className="panel game-panel">
+            <div className="tabs" aria-label={t('board')}>
+              {(['moves', 'analysis', 'diagnostics'] as const).map(key => <button key={key} aria-pressed={panel === key}
+                className={panel === key ? 'selected' : ''} onClick={() => setPanel(key)}>{t(key)}</button>)}
+            </div>
+            {!!candidates.length && <div className="decision" role="group" aria-label={t('AMBIGUOUS')}>
+              <strong>{t(candidates.every(s => s[0]?.promotion) ? 'promotion' : 'AMBIGUOUS')}</strong>
+              <div className="button-row">{candidates.map(sequence => <button key={sequence.map(m => m.lan).join(' ')}
+                onClick={() => {
+                  if (!latestCandidates.current.includes(sequence)) return;
+                  if (append(sequence)) { clearCandidates(); tracker.current.reset(); setTrackStatus('CONFIRMED'); }
+                }}>{sequence.length === 1 && sequence[0].promotion ? t(sequence[0].promotion as Choice) : sequence.map(m => m.san).join(' ')}</button>)}</div>
+            </div>}
+            {panel === 'moves' && <>
+              <div className="move-labels"><span>#</span><span>{t('white')}</span><span>{t('black')}</span></div>
+              <div className="move-list" data-testid="move-list">
+                {rows.length ? rows.map(row => <div className="move-entry" key={row.number}><span>{row.number}</span>
+                  {(['w', 'b'] as const).map(color => {
+                    const n = row[color]; const move = n ? history[n - 1] : null;
+                    const stamp = n ? session.records[n - 1]?.stamp : null;
+                    return move && n ? <button key={color} aria-current={n === cursor ? 'step' : undefined}
+                      onClick={() => seek(n)}><strong>{move.san}</strong>{stamp && <time dateTime={stamp} title={new Date(stamp).toLocaleString(locale)}>
+                      {new Date(stamp).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}</time>}</button> :
+                      <span key={color} className="empty-san">—</span>;
+                  })}</div>) : <p className="help">{t('noMoves')}</p>}
+              </div>
+              <div className="move-count"><span>{t('halfMoves')}</span><b className="mono">{history.length}</b>
+                {session.finished && <span>{game.getHeaders().Result}</span>}</div>
+            </>}
+            {panel === 'analysis' && <ReviewPanel t={t} game={game} allowed={session.finished} ply={cursor} seek={seek}/>}
+            {panel === 'diagnostics' && <div className="side-content">{measures(diagnostics)}</div>}
+          </section>
+          <section className="panel session-tools">
+            <div className="panel-heading"><h2>{t('timeControl')}</h2><span className="mono muted">{session.clock.base / 60_000} + {session.clock.increment / 1000}</span></div>
+            <div className="button-row">
+              <button disabled={!clockAvailable} onClick={() => {
+                const clock = current.current.clock, now = performance.now();
+                changeClock(clock.since !== null ? pauseClock(clock, now) : resumeClock(clock, now));
+              }}>{t(session.clock.since !== null ? 'pauseClock' : session.clock.started ? 'resumeClock' : 'startClock')}</button>
+              <button disabled={!clockAvailable || session.clock.automatic || session.clock.since === null}
+                onClick={() => { const clock = current.current.clock; changeClock(pressClock(clock, clock.active,
+                  clock.active === 'w' ? 'b' : 'w', performance.now())); }}>{t('press')}</button>
+              <button disabled={!clockAvailable} onClick={() => {
+                const clock = current.current.clock;
+                changeClock(makeClock(clock.base / 60_000, clock.increment / 1000, game.turn(), clock.automatic));
+              }}>{t('resetClock')}</button>
+              <button disabled={!clockAvailable} onClick={() => {
+                setMinutes(session.clock.base / 60_000); setIncrement(session.clock.increment / 1000);
+                const match = (Object.keys(presets) as Array<keyof typeof presets>).find(p => presets[p][0] * 60000 === session.clock.base && presets[p][1] * 1000 === session.clock.increment);
+                setPreset(match ?? 'custom'); setModal('timeControl');
+              }}>{t('timeControl')}</button>
+              <button disabled={!clockAvailable} onClick={() => setModal('correction')}>{t('correction')}</button>
+            </div>
+          </section>
+          <section className="panel session-tools">
+            <div className="button-row">
+              <button onClick={() => setModal('corrections')} disabled={mode === 'demo'}>{t('corrections')}</button>
+              {mode === 'browser' && phase === 7 && <button disabled={reading || trackStatus === 'RECALIBRATION_REQUIRED' || session.finished}
+                onClick={() => tracking ? pauseTracking() : doScan('verify')}>{t(reading ? 'working' : tracking ? 'pauseTracking' : 'resumeTracking')}</button>}
+              <button onClick={() => setModal('endGame')} disabled={session.finished}>{t('endGame')}</button>
+            </div>
+            <div className="button-row"><button onClick={() => setView('spectator')}>{t('spectator')}</button>
+              <button onClick={() => setView('projector')}>{t('projector')}</button></div>
+          </section>
+        </aside>
+      </div>
+    </main>
+    {promotion && <Dialog t={t} title={t('promotion')} close={() => setPromotion(null)}><div className="dialog-content button-row">
+      {promos.map(p => <button key={p} onClick={() => { append([{ ...promotion, promotion: p }]); setPromotion(null); }}>{t(p)}</button>)}
+    </div></Dialog>}
+    {modal === 'datasetStudio' && <Dialog t={t} title={t('datasetStudio')} close={() => setModal(null)}>
+      <DatasetStudio t={t} gameFen={game.fen()} ready={!!settings && !!model && phase === 7 && !vision.workerError && trackStatus !== 'RECALIBRATION_REQUIRED'}
+        capture={(fen, done) => vision.scan('dataset', done, undefined, fen)}/>
+    </Dialog>}
+    {modal === 'history' && <Dialog t={t} title={t('history')} close={() => setModal(null)}>
+      <GameLibrary t={t} current={session} onOpen={openSession} onDeleteCurrent={() => openSession(newSession('browser'))}/>
+    </Dialog>}
+    {modal === 'newGame' && <Dialog t={t} title={t('newGame')} close={() => setModal(null)}>
+      <form className="dialog-content" onSubmit={newGame}>
+        <div className="fields paired"><label>{t('white')}<input name="white" maxLength={64}/></label>
+          <label>{t('black')}<input name="black" maxLength={64}/></label>
+          <label>{t('mode')}<select name="mode" defaultValue={mode === 'demo' ? 'manual' : mode}>
+            {(['browser', 'manual', 'legacy'] as const).map(x => <option key={x} value={x}>{t(x)}</option>)}</select></label></div>
+        <button className="primary" type="submit">{t('startGame')}</button>
+      </form>
+    </Dialog>}
+    {modal === 'endGame' && <Dialog t={t} title={t('endGame')} close={() => setModal(null)}>
+      <form className="dialog-content" onSubmit={finish}><label>{t('result')}<select name="result">
+        <option value="*">{t('unknownResult')}</option><option>1-0</option><option>0-1</option><option>1/2-1/2</option>
+      </select></label><button className="primary" type="submit">{t('endGame')}</button></form>
+    </Dialog>}
+    {modal === 'timeControl' && <Dialog t={t} title={t('timeControl')} close={() => setModal(null)}>
+      <form className="dialog-content" onSubmit={e => {
+        e.preventDefault();
+        changeClock(makeClock(minutes, increment, game.turn(), new FormData(e.currentTarget).get('automatic') === 'on'));
+        setModal(null);
+      }}>
+        <div className="fields paired"><label>{t('timeControl')}<select value={preset} onChange={e => {
+          const next = e.target.value as typeof preset; setPreset(next);
+          if (next !== 'custom') { setMinutes(presets[next][0]); setIncrement(presets[next][1]); }
+        }}>{(['Bullet', 'Blitz', 'Rapid', 'Classical', 'custom'] as const).map(x => <option key={x} value={x}>{t(x.toLowerCase() as Key)}</option>)}</select></label>
+          <label>{t('minutes')}<input type="number" min="0.1" max="600" step="any" required value={minutes} onChange={e => { setPreset('custom'); setMinutes(Number(e.target.value)); }}/></label>
+          <label>{t('increment')}<input type="number" min="0" max="600" step="any" required value={increment} onChange={e => { setPreset('custom'); setIncrement(Number(e.target.value)); }}/></label>
+        </div>
+        <label className="checkbox"><input type="checkbox" name="automatic" defaultChecked={session.clock.automatic}/>{t('automatic')}</label>
+        <p className="help">{t('automaticHelp')}</p><button type="submit" className="primary">{t('apply')}</button>
+      </form>
+    </Dialog>}
+    {modal === 'correction' && <Dialog t={t} title={t('correction')} close={() => setModal(null)}>
+      <form className="dialog-content" onSubmit={e => {
+        e.preventDefault();
+        const values = new FormData(e.currentTarget);
+        changeClock(correctClock(current.current.clock, Number(values.get('w')) * 1000, Number(values.get('b')) * 1000,
+          values.get('active') as Color, performance.now()));
+        setModal(null);
+      }}><div className="fields paired">{(['w', 'b'] as const).map(color =>
+        <label key={color}>{t(color === 'w' ? 'white' : 'black')} · {t('seconds')}
+          <input type="number" name={color} min="0" max="36000" step="any" required
+            defaultValue={(snapshot(session.clock, performance.now()).ms[color] / 1000).toFixed(1)}/></label>)}
+        <label>{t('press')}<select name="active" defaultValue={session.clock.active}><option value="w">{t('white')}</option><option value="b">{t('black')}</option></select></label>
+      </div><button type="submit" className="primary">{t('apply')}</button></form>
+    </Dialog>}
+    {modal === 'corrections' && <Dialog t={t} title={t('corrections')} close={() => setModal(null)}>
+      <div className="dialog-content"><p className="help">{t('fenHelp')}</p>
+        {error === 'badFen' && <p role="alert" className="notice negative">{t(error)}</p>}
+        <button disabled={!history.length} onClick={undo}>{t('undo')}</button>
+        <form onSubmit={fromFen}><label>{t('fen')}<input name="fen" defaultValue={game.fen()} required/></label>
+          <button className="primary" type="submit">{t('fromFen')}</button></form>
+      </div>
+    </Dialog>}
+  </div>;
+}
+createRoot(document.getElementById('root')!).render(<App/>);

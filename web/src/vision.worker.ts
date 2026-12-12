@@ -1,15 +1,16 @@
+import { autoAnnotate, type Box } from './dataset';
 import { detectBoard } from './auto-board';
 import { BOARD_SIZE, homography, UNIT, warp, warpMap, type Point } from './geometry';
-import { average, calibrate, classify, describe, descriptorDifference, type Descriptor, type Observation, type VisionModel, type SquareState } from './vision';
+import { average, calibrate, classify, describe, descriptorDifference, looksEmpty, type Descriptor, type Observation, type VisionModel, type SquareState } from './vision';
 import { positionPattern } from './move-tracker';
 import { DEFAULT_POSITION } from 'chess.js';
 
-export type Scan = 'auto' | 'empty' | 'start' | 'verify';
+export type Scan = 'auto' | 'empty' | 'start' | 'verify' | 'dataset';
 export type WorkerInput =
   | { type: 'configure'; generation: number; corners: Point[] | null; model: VisionModel | null; preview: boolean }
-  | { type: 'scan'; scan: Scan; id: number; expected?: SquareState[] }
+  | { type: 'scan'; scan: Scan; id: number; expected?: SquareState[]; fen?: string }
   | { type: 'frame'; generation: number; data?: Uint8ClampedArray; frame?: VideoFrame; width: number; height: number; stamp: number };
-export type ScanResult = { type: 'scan'; scan: Scan; id: number; ok: boolean; corners?: Point[]; model?: VisionModel; error?: 'stable' | 'geometry' | 'position' };
+export type ScanResult = { type: 'scan'; scan: Scan; id: number; ok: boolean; corners?: Point[]; model?: VisionModel; sample?: { boxes: Box[]; rgba: Uint8ClampedArray }; error?: 'stable' | 'geometry' | 'position' };
 export type WorkerOutput = ScanResult |
   { type: 'frame'; generation: number; duration: number; observation?: Observation; preview?: Uint8ClampedArray };
 
@@ -18,7 +19,7 @@ let map: Uint32Array | undefined;
 let mapSize = '';
 let reference: Descriptor | undefined;
 let previous: Float32Array | undefined;
-let scan: { scan: Scan; id: number; expected?: SquareState[]; start?: number; first?: number; frames: Descriptor[] } | undefined;
+let scan: { scan: Scan; id: number; expected?: SquareState[]; fen?: string; start?: number; first?: number; frames: Descriptor[] } | undefined;
 let lastPreview = -Infinity;
 let raster: OffscreenCanvas | undefined;
 let context: OffscreenCanvasRenderingContext2D | null = null;
@@ -26,7 +27,8 @@ const board = new Uint8ClampedArray(BOARD_SIZE * BOARD_SIZE * 4);
 
 function finish(ok: boolean, fields: Partial<ScanResult> = {}) {
   if (!scan) return;
-  postMessage({ type: 'scan', scan: scan.scan, id: scan.id, ok, ...fields } satisfies ScanResult);
+  postMessage({ type: 'scan', scan: scan.scan, id: scan.id, ok, ...fields } satisfies ScanResult,
+    fields.sample ? { transfer: [fields.sample.rgba.buffer] } : undefined);
   scan = undefined;
 }
 
@@ -43,7 +45,7 @@ self.onmessage = ({ data }: MessageEvent<WorkerInput>) => {
     return;
   }
   if (data.type === 'scan') {
-    scan = { id: data.id, scan: data.scan, expected: data.expected, frames: [] };
+    scan = { id: data.id, scan: data.scan, expected: data.expected, fen: data.fen, frames: [] };
     return;
   }
   const start = performance.now();
@@ -90,8 +92,11 @@ self.onmessage = ({ data }: MessageEvent<WorkerInput>) => {
       if (scan && scan.frames.length >= 8 && data.stamp - scan.first! >= 370) {
         const capture = average(scan.frames);
         if (scan.scan === 'empty') {
-          reference = capture;
-          finish(true);
+          if (looksEmpty(capture)) { reference = capture; finish(true); }
+          else finish(false, { error: 'position' });
+        } else if (scan.scan === 'dataset') {
+          const boxes = configuration.model && scan.fen ? autoAnnotate(capture, configuration.model, scan.fen) : null;
+          finish(!!boxes, boxes ? { sample: { boxes, rgba: board.slice() } } : { error: 'position' });
         } else if (scan.scan === 'verify') {
           const current = configuration.model;
           const pattern = scan.expected ?? positionPattern(DEFAULT_POSITION);

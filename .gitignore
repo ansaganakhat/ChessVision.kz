@@ -10,3 +10,7 @@ session.pgn
 *.log
 node_modules/
 dist/
+/web/public/engine/
+/web/test-results/
+/web/playwright-report/
+.vercel/

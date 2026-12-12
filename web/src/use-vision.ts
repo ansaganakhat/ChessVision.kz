@@ -118,11 +118,11 @@ export function useVision(video: React.RefObject<HTMLVideoElement>, active: bool
       preview: showPreview } satisfies WorkerInput);
   }, [active, corners, model, showPreview]);
 
-  const scan = useCallback((kind: Scan, done: (result: ScanResult) => void, expected?: SquareState[]) => {
+  const scan = useCallback((kind: Scan, done: (result: ScanResult) => void, expected?: SquareState[], fen?: string) => {
     if (!worker.current) return false;
     const id = ++scanId.current;
     pending.current = { id, callback: done };
-    worker.current.postMessage({ type: 'scan', scan: kind, id, expected } satisfies WorkerInput);
+    worker.current.postMessage({ type: 'scan', scan: kind, id, expected, fen } satisfies WorkerInput);
     return true;
   }, []);
   return { stats: active ? stats : emptyStats, workerError: active && workerError, scan, canvas };
