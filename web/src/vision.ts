@@ -1,0 +1,170 @@
+import { BOARD_SIZE } from './geometry';
+
+export type PieceColor = 'w' | 'b';
+export type SquareState = PieceColor | '-' | '?' | '*';
+export type SquareFeature = { state: SquareState; occupancy: number; confidence: number; difference: number; motion: number };
+export type Descriptor = { samples: Float32Array; edges: Float32Array };
+type Cluster = { mean: number[]; scale: number[] };
+export type VisionModel = { reference: Descriptor; white: Cluster; black: Cluster; threshold: number };
+export type Observation = {
+  squares: SquareFeature[]; stamp: number; motion: number; occluded: boolean; shifted: boolean;
+};
+export type PieceIdentity = { square: number; color: PieceColor; piece: 'p' | 'n' | 'b' | 'r' | 'q' | 'k'; confidence: number };
+export interface PieceModelAdapter {
+  predict(rgba: Uint8ClampedArray, size: number): Promise<PieceIdentity[]>;
+}
+
+const step = 10;
+const sampleCount = step * step;
+const median = (values: number[]) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0;
+const luma = (r: number, g: number, b: number) => r * 0.299 + g * 0.587 + b * 0.114;
+const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
+const cell = BOARD_SIZE / 8;
+const offsets = Array.from({ length: 64 * sampleCount }, (_, i) => {
+  const s = Math.floor(i / sampleCount), p = i % sampleCount;
+  const x = (s % 8) * cell + 10 + (p % step) * 6.55;
+  const y = Math.floor(s / 8) * cell + 10 + Math.floor(p / step) * 6.55;
+  return (Math.round(y) * BOARD_SIZE + Math.round(x)) * 4;
+});
+const rim = Array.from({ length: sampleCount }, (_, i) => i).filter(i =>
+  i % step === 0 || i % step === step - 1 || i < step || i >= sampleCount - step);
+
+export function describe(data: Uint8ClampedArray): Descriptor {
+  const samples = new Float32Array(offsets.length * 3);
+  offsets.forEach((at, i) => {
+    const r = data[at], g = data[at + 1], b = data[at + 2];
+    samples[i * 3] = luma(r, g, b);
+    samples[i * 3 + 1] = (r - g) * 0.8;
+    samples[i * 3 + 2] = (b - g) * 0.8;
+  });
+  const edges = new Float32Array(14 * 8 * 2);
+  const gray = (x: number, y: number) => {
+    const j = (y * BOARD_SIZE + x) * 4;
+    return luma(data[j], data[j + 1], data[j + 2]);
+  };
+  for (let axis = 0; axis < 2; axis++) for (let line = 1; line < 8; line++) for (let tile = 0; tile < 8; tile++) {
+    const across = line * cell, along = tile * cell + cell / 2;
+    let strongest = 0, shift = 0;
+    for (let d = -15; d <= 15; d++) {
+      let change = 0;
+      for (const p of [-18, -9, 0, 9, 18]) {
+        change += axis === 0 ? gray(across + d + 2, along + p) - gray(across + d - 2, along + p)
+          : gray(along + p, across + d + 2) - gray(along + p, across + d - 2);
+      }
+      if (Math.abs(change) > Math.abs(strongest)) { strongest = change; shift = d; }
+    }
+    const i = ((axis * 7 + line - 1) * 8 + tile) * 2;
+    edges[i] = shift;
+    edges[i + 1] = strongest / 5;
+  }
+  return { samples, edges };
+}
+
+export function average(frames: Descriptor[]): Descriptor {
+  const samples = new Float32Array(frames[0].samples.length);
+  for (const frame of frames) for (let i = 0; i < samples.length; i++) samples[i] += frame.samples[i] / frames.length;
+  return { samples, edges: frames[Math.floor(frames.length / 2)].edges };
+}
+
+function normalize(current: Float32Array, reference: Float32Array) {
+  const biases = [[], [], []] as number[][];
+  for (let s = 0; s < 64; s++) for (const p of rim) {
+    const at = (s * sampleCount + p) * 3;
+    if (p % 3 !== s % 3) continue;
+    for (let c = 0; c < 3; c++) biases[c].push(current[at + c] - reference[at + c]);
+  }
+  const shift = biases.map(values => clamp(median(values), -53, 53));
+  const adjusted = current.map((value, i) => value - shift[i % 3]);
+  return adjusted;
+}
+
+function extract(samples: Float32Array, reference: Float32Array, threshold: number, previous?: Float32Array) {
+  return Array.from({ length: 64 }, (_, square) => {
+    const channels = [[], [], []] as number[][];
+    let sum = 0, covered = 0, moving = 0;
+    for (let p = 0; p < sampleCount; p++) {
+      const i = (square * sampleCount + p) * 3;
+      const dy = samples[i] - reference[i];
+      const du = samples[i + 1] - reference[i + 1], dv = samples[i + 2] - reference[i + 2];
+      const delta = Math.sqrt(dy * dy + du * du + dv * dv);
+      sum += Math.min(100, delta);
+      if (delta > threshold) {
+        covered += 1;
+        for (let c = 0; c < 3; c++) channels[c].push(samples[i + c]);
+      }
+      if (previous) {
+        const y = samples[i] - previous[i];
+        const u = samples[i + 1] - previous[i + 1], v = samples[i + 2] - previous[i + 2];
+        if (y * y + u * u + v * v > 576) moving++;
+      }
+    }
+    return { occupancy: covered / sampleCount, difference: sum / sampleCount, motion: moving / sampleCount, color: channels.map(median) };
+  });
+}
+
+function cluster(features: number[][]): Cluster {
+  const mean = [0, 1, 2].map(c => median(features.map(v => v[c])));
+  return { mean, scale: mean.map((m, c) => Math.max(c === 0 ? 15 : 10, median(features.map(v => Math.abs(v[c] - m))) * 2.5)) };
+}
+function distance(feature: number[], target: Cluster) {
+  return Math.hypot(...feature.map((n, i) => (n - target.mean[i]) / target.scale[i]));
+}
+
+export function calibrate(reference: Descriptor, starting: Descriptor, pattern: SquareState[]): VisionModel | null {
+  const normalized = normalize(starting.samples, reference.samples);
+  for (const threshold of [25, 19, 32, 14]) {
+    const features = extract(normalized, reference.samples, threshold);
+    const white = features.filter((f, i) => pattern[i] === 'w' && f.occupancy >= 0.11);
+    const black = features.filter((f, i) => pattern[i] === 'b' && f.occupancy >= 0.11);
+    if (white.length !== 16 || black.length !== 16 ||
+      features.some((f, i) => pattern[i] === '-' && f.occupancy > 0.105)) continue;
+    const model = { reference, threshold, white: cluster(white.map(f => f.color)), black: cluster(black.map(f => f.color)) };
+    if (scoreFeatures(features, model).every((s, i) => s.state === pattern[i])) return model;
+  }
+  return null;
+}
+
+function scoreFeatures(features: ReturnType<typeof extract>, model: VisionModel): SquareFeature[] {
+  return features.map(({ occupancy, difference, motion, color }) => {
+    if (occupancy <= 0.055) return { state: '-', occupancy, difference, motion, confidence: 1 - occupancy * 5 };
+    if (occupancy < 0.10) return { state: '*', occupancy, difference, motion, confidence: 0 };
+    const dw = distance(color, model.white), db = distance(color, model.black);
+    const confidence = Math.abs(dw - db) / Math.max(dw + db, 1);
+    const state = confidence < 0.22 || Math.min(dw, db) > 5.4 ? '?' : dw < db ? 'w' : 'b';
+    return { state, occupancy, difference, motion, confidence };
+  });
+}
+
+function displaced(reference: Float32Array, current: Float32Array) {
+  for (let axis = 0; axis < 2; axis++) {
+    const offsets: number[] = [];
+    let available = 0;
+    for (let i = axis * 112; i < (axis + 1) * 112; i += 2) {
+      if (Math.abs(reference[i + 1]) < 28 || Math.abs(reference[i]) > 10) continue;
+      available++;
+      if (Math.abs(current[i + 1]) < 20 || Math.sign(current[i + 1]) !== Math.sign(reference[i + 1])) continue;
+      offsets.push(current[i] - reference[i]);
+    }
+    if (available >= 16 && (offsets.length / available < 0.42 ||
+      (offsets.length >= 12 && Math.abs(median(offsets)) >= 5))) return true;
+  }
+  return false;
+}
+
+export function classify(current: Descriptor, model: VisionModel, previous: Float32Array | undefined, stamp: number) {
+  const samples = normalize(current.samples, model.reference.samples);
+  const squares = scoreFeatures(extract(samples, model.reference.samples, model.threshold, previous), model);
+  const motion = squares.reduce((total, square) => total + square.motion, 0) / 64;
+  const filled = squares.filter(square => square.occupancy > 0.73).length;
+  const excessive = squares.filter(square => square.state !== '-' && square.state !== '*').length > 34;
+  const uncertain = squares.filter(square => square.state === '?' || square.state === '*').length > 12;
+  const occluded = motion > 0.20 || filled >= 9 || excessive || uncertain;
+  const shifted = displaced(model.reference.edges, current.edges);
+  return { observation: { squares, stamp, motion, occluded, shifted } satisfies Observation, samples };
+}
+
+export function descriptorDifference(a: Descriptor, b: Descriptor) {
+  let difference = 0;
+  for (let i = 0; i < a.samples.length; i += 3) if (Math.abs(a.samples[i] - b.samples[i]) > 18) difference++;
+  return difference * 3 / a.samples.length;
+}
