@@ -83,15 +83,16 @@ export class MoveTracker {
       this.recovery = undefined;
       return { state: reading.occluded ? 'OCCLUDED' : 'MOTION' };
     }
-    const signature = reading.squares.map(square => square.state).join('');
-    if (signature !== this.signature || (previous && reading.stamp - previous.stamp > 300)) {
+    const expected = positionPattern(game.fen());
+    const signature = reading.squares.map((square, i) =>
+      square.state === '*' || square.state === '?' && expected[i] !== '-' ? expected[i] : square.state).join('');
+    if (signature !== this.signature || (previous && reading.stamp - previous.stamp > 650)) {
       this.signature = signature;
       this.stableAt = reading.stamp;
     }
     const duration = reading.stamp - this.stableAt;
     const stableFrames = this.recent.filter(frame => frame.stamp >= this.stableAt).length;
     if (stableFrames < 3 || duration < 160) return { state: 'SETTLING' };
-    const expected = positionPattern(game.fen());
     if (match(expected, reading.squares, expected)) {
       this.baseline = reading.squares;
       return { state: 'IDLE' };

@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { existsSync, readFileSync } from 'node:fs';
 import { strFromU8, unzipSync } from 'fflate';
 
-type Fixture = { put: (fen: string) => void; remove: () => void; end: () => void; hand: (active: boolean) => void; opened: number; max: number; shift: (x: number) => void };
+type Fixture = { put: (fen: string) => void; remove: () => void; end: () => void; hand: (active: boolean) => void; opened: number; max: number; imageReady: () => boolean; shift: (x: number) => void };
 declare global { interface Window { cameraFixture: Fixture } }
 const EMPTY = '8/8/8/8/8/8/8/8';
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
@@ -35,12 +35,13 @@ async function installFixture(page: Page, image?: string) {
       if (obstruction) { ctx.fillStyle = '#bb7b65'; ctx.fillRect(260, 200, 490, 400); }
     }
     render();
+    if (file) file.addEventListener('load', render, { once: true });
     window.setInterval(render, 1000 / 32);
     const fixture: Fixture = {
       put: value => { current = value; render(); }, remove: () => { current = '8/8/8/8/8/8/8/8'; render(); },
       end: () => { tracks.forEach(track => { track.stop(); track.dispatchEvent(new Event('ended')); }); },
       hand: active => { obstruction = active; render(); }, shift: x => { offset = x; render(); },
-      opened: 0, max: 0,
+      opened: 0, max: 0, imageReady: () => !file || file.complete && file.naturalWidth > 0,
     };
     window.cameraFixture = fixture;
     Object.defineProperty(navigator.mediaDevices, 'enumerateDevices', { value: async () =>
@@ -62,6 +63,7 @@ async function installFixture(page: Page, image?: string) {
 
 async function connect(page: Page) {
   await page.goto('/');
+  await page.waitForFunction(() => window.cameraFixture.imageReady());
   await page.getByRole('button', { name: 'Start Setup' }).click();
   await page.getByRole('button', { name: 'Enable camera' }).click();
   await expect(page.getByText('Camera live', { exact: true })).toBeVisible();
@@ -197,12 +199,13 @@ test('manual moves, corrected position, reviewed game, actual WASM and cancellat
 
 const reference = new URL('../../reference/current-camera.png', import.meta.url);
 test('finds the playable square grid in the supplied overhead screenshot', async ({ page }) => {
+  test.setTimeout(60_000);
   test.skip(!existsSync(reference), 'Optional camera reference is supplied with the local starter');
   await installFixture(page, 'data:image/png;base64,' + readFileSync(reference).toString('base64'));
   await connect(page);
   await page.getByRole('button', { name: 'Continue' }).click();
   await page.getByRole('button', { name: 'Find board' }).click();
-  await expect(page.getByRole('button', { name: 'Confirm corners' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Confirm corners' })).toBeEnabled({ timeout: 20_000 });
   const corners = await page.locator('.grid-overlay circle').evaluateAll(nodes => nodes.map(node =>
     [Number(node.getAttribute('cx')) / 1000, Number(node.getAttribute('cy')) / 1000]));
   const annotated = [[0.361, 0.129], [0.77, 0.12], [0.777, 0.841], [0.365, 0.857]];

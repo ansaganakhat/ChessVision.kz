@@ -126,6 +126,17 @@ describe('vision and legal chess state', () => {
     expect(scanMovement(describePixels(rendered(pattern, 24)), startFrame)).toBe(false);
     expect(scanMovement(describePixels(rendered(positionPattern(play(start.fen(), 'e4').fen()))), startFrame)).toBe(true);
   });
+  it('does not treat the shadow at the rim of the vacated e2 square as a piece', () => {
+    const position = play(start.fen(), 'e4');
+    const shape = describePixels(rendered(positionPattern(position.fen())));
+    const e2 = 52 * 100 * 3;
+    for (const p of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20]) shape.samples[e2 + p * 3] += 29;
+    const image = classify(shape, model, undefined, 100).observation;
+    expect(image.squares[52].state).toBe('-');
+    const tracker = new MoveTracker();
+    const result = [0, 250, 670, 1100].map(stamp => tracker.submit(start, { ...image, stamp }));
+    expect(result.find(x => x.state === 'CONFIRMED')?.moves?.map(x => x.san)).toEqual(['e4']);
+  });
   it('annotates a verified FEN with a real foreground box for each piece class', () => {
     const boxes = autoAnnotate(describePixels(rendered(pattern)), model, start.fen());
     expect(boxes).toHaveLength(32);

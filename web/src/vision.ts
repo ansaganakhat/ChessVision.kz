@@ -104,7 +104,7 @@ function extract(samples: Float32Array, reference: Float32Array, threshold: numb
         if (y * y + u * u + v * v > 576) moving++;
       }
     }
-    return { occupancy: covered / sampleCount, difference: sum / sampleCount, motion: moving / sampleCount, color: (central[0].length >= 8 ? central : channels).map(median) };
+    return { occupancy: covered / sampleCount, centered: central[0].length, difference: sum / sampleCount, motion: moving / sampleCount, color: (central[0].length >= 8 ? central : channels).map(median) };
   });
 }
 
@@ -124,8 +124,7 @@ export function calibrate(reference: Descriptor, starting: Descriptor, pattern: 
     const features = extract(normalized, reference.samples, threshold);
     const white = features.filter((f, i) => pattern[i] === 'w' && f.occupancy >= 0.11);
     const black = features.filter((f, i) => pattern[i] === 'b' && f.occupancy >= 0.11);
-    if (white.length !== 16 || black.length !== 16 ||
-      features.some((f, i) => pattern[i] === '-' && f.occupancy > 0.105)) continue;
+    if (white.length !== 16 || black.length !== 16) continue;
     const model = { reference, threshold, white: cluster(white.map(f => f.color)), black: cluster(black.map(f => f.color)) };
     const scores = scoreFeatures(features, model);
     if (!scores.every((s, i) => s.state === pattern[i])) continue;
@@ -138,8 +137,11 @@ export function calibrate(reference: Descriptor, starting: Descriptor, pattern: 
 }
 
 function scoreFeatures(features: ReturnType<typeof extract>, model: VisionModel): SquareFeature[] {
-  return features.map(({ occupancy, difference, motion, color }) => {
-    if (occupancy <= 0.075) return { state: '-', occupancy, difference, motion, confidence: 1 - occupancy * 5 };
+  return features.map(({ occupancy, centered, difference, motion, color }) => {
+    // A nearby piece can cast a weak shadow into the rim of an empty square.
+    const rimShadow = centered <= 4 && occupancy < 0.19 && difference < 18;
+    if (occupancy <= 0.075 || rimShadow) return { state: '-', occupancy, difference, motion,
+      confidence: Math.max(0.25, 1 - occupancy * 5) };
     if (occupancy < 0.10) return { state: '*', occupancy, difference, motion, confidence: 0 };
     const dw = distance(color, model.white), db = distance(color, model.black);
     const confidence = Math.abs(dw - db) / Math.max(dw + db, 1);
