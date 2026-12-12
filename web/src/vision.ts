@@ -163,10 +163,20 @@ export function classify(current: Descriptor, model: VisionModel, previous: Floa
   return { observation: { squares, stamp, motion, occluded, shifted } satisfies Observation, samples };
 }
 
-export function descriptorDifference(a: Descriptor, b: Descriptor) {
-  let difference = 0;
-  for (let i = 0; i < a.samples.length; i += 3) if (Math.abs(a.samples[i] - b.samples[i]) > 18) difference++;
-  return difference * 3 / a.samples.length;
+export function scanMovement(current: Descriptor, previous: Descriptor) {
+  const bias = median(Array.from({ length: 128 }, (_, i) =>
+    current.samples[i * 150] - previous.samples[i * 150]));
+  let changed = 0;
+  for (let square = 0; square < 64; square++) {
+    let local = 0;
+    for (let p = 0; p < sampleCount; p++) {
+      const index = (square * sampleCount + p) * 3;
+      if (Math.abs(current.samples[index] - previous.samples[index] - bias) > 22) local++;
+    }
+    changed += local;
+    if (local > 23) return true;
+  }
+  return changed > 0.035 * 64 * sampleCount;
 }
 
 /** The same camera-space foreground used for occupancy, retained as a sparse per-square mask. */

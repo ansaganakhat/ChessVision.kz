@@ -1,7 +1,7 @@
 import { autoAnnotate, type Box } from './dataset';
 import { detectBoard } from './auto-board';
 import { BOARD_SIZE, homography, UNIT, warp, warpMap, type Point } from './geometry';
-import { average, calibrate, classify, describe, descriptorDifference, looksEmpty, type Descriptor, type Observation, type VisionModel, type SquareState } from './vision';
+import { average, calibrate, classify, describe, scanMovement, looksEmpty, type Descriptor, type Observation, type VisionModel, type SquareState } from './vision';
 import { positionPattern } from './move-tracker';
 import { DEFAULT_POSITION } from 'chess.js';
 
@@ -83,11 +83,11 @@ self.onmessage = ({ data }: MessageEvent<WorkerInput>) => {
     if (scan) {
       scan.start ??= data.stamp;
       scan.first ??= data.stamp;
-      if (scan.frames.length && descriptorDifference(descriptor, scan.frames.at(-1)!) > 0.014) {
+      if (scan.frames.length && scanMovement(descriptor, scan.frames.at(-1)!)) {
         scan.frames = [];
         scan.first = data.stamp;
       }
-      if (data.stamp - scan.start > 5000) finish(false, { error: 'stable' });
+      if (data.stamp - scan.start > 7500) finish(false, { error: 'stable' });
       if (scan && scan.frames.length < 16) scan.frames.push(descriptor);
       if (scan && scan.frames.length >= 8 && data.stamp - scan.first! >= 370) {
         const capture = average(scan.frames);

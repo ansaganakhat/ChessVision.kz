@@ -9,7 +9,7 @@ import { homography, oriented, project, squareAt, UNIT, validCorners, warp, warp
 import { legalMatches, MoveTracker, positionPattern } from './move-tracker';
 import { deserializeBackup, listGames, newSession, parsePgn, restoreActive, restoreGames, saveActive, saveGame } from './storage';
 import { parseEvaluation } from './stockfish';
-import { average, calibrate, classify, describe as describePixels, looksEmpty, type Observation, type SquareState } from './vision';
+import { average, calibrate, classify, describe as describePixels, looksEmpty, scanMovement, type Observation, type SquareState } from './vision';
 
 const start = new Chess();
 const pattern = positionPattern(start.fen());
@@ -117,6 +117,14 @@ describe('vision and legal chess state', () => {
     const tracker = new MoveTracker();
     expect(settle(tracker, game, next.fen()).moves?.map(m => m.san)).toEqual([last]);
     expect(settle(tracker, next, next.fen(), 650).state).toBe('IDLE');
+  });
+  it('tolerates the measured static-camera noise while catching local piece motion', () => {
+    const startFrame = describePixels(rendered(pattern));
+    const noise = { ...startFrame, samples: startFrame.samples.slice() };
+    for (let i = 0; i < noise.samples.length; i += 87) noise.samples[i] += 24;
+    expect(scanMovement(noise, startFrame)).toBe(false);
+    expect(scanMovement(describePixels(rendered(pattern, 24)), startFrame)).toBe(false);
+    expect(scanMovement(describePixels(rendered(positionPattern(play(start.fen(), 'e4').fen()))), startFrame)).toBe(true);
   });
   it('annotates a verified FEN with a real foreground box for each piece class', () => {
     const boxes = autoAnnotate(describePixels(rendered(pattern)), model, start.fen());
