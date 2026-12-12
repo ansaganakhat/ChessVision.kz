@@ -81,6 +81,7 @@ function normalize(current: Float32Array, reference: Float32Array) {
 function extract(samples: Float32Array, reference: Float32Array, threshold: number, previous?: Float32Array) {
   return Array.from({ length: 64 }, (_, square) => {
     const channels = [[], [], []] as number[][];
+    const central = [[], [], []] as number[][];
     let sum = 0, covered = 0, moving = 0;
     for (let p = 0; p < sampleCount; p++) {
       const i = (square * sampleCount + p) * 3;
@@ -90,7 +91,12 @@ function extract(samples: Float32Array, reference: Float32Array, threshold: numb
       sum += Math.min(100, delta);
       if (delta > threshold) {
         covered += 1;
-        for (let c = 0; c < 3; c++) channels[c].push(samples[i + c]);
+        const x = p % step, y = Math.floor(p / step);
+        const centered = x >= 2 && x <= 7 && y >= 2 && y <= 7;
+        for (let c = 0; c < 3; c++) {
+          channels[c].push(samples[i + c]);
+          if (centered) central[c].push(samples[i + c]);
+        }
       }
       if (previous) {
         const y = samples[i] - previous[i];
@@ -98,7 +104,7 @@ function extract(samples: Float32Array, reference: Float32Array, threshold: numb
         if (y * y + u * u + v * v > 576) moving++;
       }
     }
-    return { occupancy: covered / sampleCount, difference: sum / sampleCount, motion: moving / sampleCount, color: channels.map(median) };
+    return { occupancy: covered / sampleCount, difference: sum / sampleCount, motion: moving / sampleCount, color: (central[0].length >= 8 ? central : channels).map(median) };
   });
 }
 
@@ -112,21 +118,28 @@ function distance(feature: number[], target: Cluster) {
 
 export function calibrate(reference: Descriptor, starting: Descriptor, pattern: SquareState[]): VisionModel | null {
   const normalized = normalize(starting.samples, reference.samples);
-  for (const threshold of [25, 19, 32, 14]) {
+  let best: VisionModel | null = null;
+  let bestScore = -Infinity;
+  for (const threshold of [25, 22, 19, 28, 32, 16, 14]) {
     const features = extract(normalized, reference.samples, threshold);
     const white = features.filter((f, i) => pattern[i] === 'w' && f.occupancy >= 0.11);
     const black = features.filter((f, i) => pattern[i] === 'b' && f.occupancy >= 0.11);
     if (white.length !== 16 || black.length !== 16 ||
       features.some((f, i) => pattern[i] === '-' && f.occupancy > 0.105)) continue;
     const model = { reference, threshold, white: cluster(white.map(f => f.color)), black: cluster(black.map(f => f.color)) };
-    if (scoreFeatures(features, model).every((s, i) => s.state === pattern[i])) return model;
+    const scores = scoreFeatures(features, model);
+    if (!scores.every((s, i) => s.state === pattern[i])) continue;
+    const weakestColor = Math.min(...scores.filter(s => s.state !== '-').map(s => s.confidence));
+    const maximumBackground = Math.max(...scores.filter(s => s.state === '-').map(s => s.occupancy));
+    const score = weakestColor - maximumBackground * 2;
+    if (score > bestScore) { best = model; bestScore = score; }
   }
-  return null;
+  return best;
 }
 
 function scoreFeatures(features: ReturnType<typeof extract>, model: VisionModel): SquareFeature[] {
   return features.map(({ occupancy, difference, motion, color }) => {
-    if (occupancy <= 0.055) return { state: '-', occupancy, difference, motion, confidence: 1 - occupancy * 5 };
+    if (occupancy <= 0.075) return { state: '-', occupancy, difference, motion, confidence: 1 - occupancy * 5 };
     if (occupancy < 0.10) return { state: '*', occupancy, difference, motion, confidence: 0 };
     const dw = distance(color, model.white), db = distance(color, model.black);
     const confidence = Math.abs(dw - db) / Math.max(dw + db, 1);
