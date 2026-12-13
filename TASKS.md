@@ -53,4 +53,15 @@ The live run recorded d5 in 400 ms and exd5 in 333 ms. Verified both automatic c
 - [x] Expose frame gaps, worker skips, transfer failures, frame timings, motion and occupancy diagnostics.
 - [x] Preserve separate evidence, confirmation and clock timestamps with SAN.
 - [x] Prepare the controlled physical USB acceptance protocol.
-- [ ] Run the protocol with independently measured physical move intervals. No new physical move or 30 FPS result was established by the static benchmark.- [x] Final candidate passes typecheck, production build, 28 unit, six browser and four legacy Python tests.
+- [ ] Run the protocol with independently measured physical move intervals. No new physical move or 30 FPS result was established by the static benchmark.
+- [x] Final candidate passes typecheck, production build, 28 unit, six browser and four legacy Python tests.
+
+## High-speed occupancy tracking
+
+- [x] Persist the calibrated 64 square regions and move state. Keep reusable descriptors and alignment checks in the worker.
+- [x] Prioritize changed squares and verify the complete board at least every 240 ms of processed-frame time, with a full pass after occlusion or alignment changes.
+- [x] Confirm high-confidence ordinary moves after two matching clear observations. Preserve longer verification for uncertain observations and special moves.
+- [x] Start Black's automatic clock from the first observed White move and preserve ordered camera evidence and clock handoffs.
+- [x] Replay identical recorded USB stills against b02965e. Median work per frame fell from 4.15 to 2.97 ms with identical tested occupancy and SAN.
+- [x] Run the production build, type check, 32 unit tests, six Chrome browser tests, and four legacy tracker tests.
+- [ ] Run the controlled USB protocol on this build. Measure processed FPS, clean-move and special-move latency, rapid pairs and a complete game.

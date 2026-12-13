@@ -4,12 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { autoAnnotate, classNames, yoloLabels } from './dataset';
 import { detectBoard } from './auto-board';
 import { cameraIssue, openCamera, stopStream } from './camera';
-import { correctClock, makeClock, pauseClock, pressClock, resumeClock, snapshot } from './clock';
+import { confirmPhysicalTurn, correctClock, makeClock, pauseClock, pressClock, resumeClock, snapshot } from './clock';
 import { homography, oriented, project, squareAt, UNIT, validCorners, warp, warpMap } from './geometry';
 import { legalMatches, MoveTracker, positionPattern } from './move-tracker';
 import { deserializeBackup, listGames, newSession, parsePgn, restoreActive, restoreGames, saveActive, saveGame } from './storage';
 import { parseEvaluation } from './stockfish';
-import { average, calibrate, classify, describe as describePixels, looksEmpty, scanMovement, type Observation, type SquareState } from './vision';
+import { average, calibrate, classify, describe as describePixels, looksEmpty, RoiClassifier, scanMovement, type Observation, type SquareState } from './vision';
 
 const start = new Chess();
 const pattern = positionPattern(start.fen());
@@ -190,6 +190,55 @@ describe('vision and legal chess state', () => {
     expect(tracker.submit(start, reading(next.fen(), 2100, { shifted: true })).state).toBe('RECALIBRATION_REQUIRED');
     expect(tracker.submit(start, reading(next.fen(), 2300)).state).toBe('RECALIBRATION_REQUIRED');
   });
+  it('uses two clear source and destination readings for a confident quiet move', () => {
+    const tracker = new MoveTracker();
+    const next = play(start.fen(), 'e4');
+    const early = (stamp: number) => {
+      const observation = reading(next.fen(), stamp);
+      observation.squares[52].difference = 2;
+      return observation;
+    };
+    expect(tracker.submit(start, early(100)).moves).toBeUndefined();
+    const detected = tracker.submit(start, early(155));
+    expect(detected.moves?.map(move => move.san)).toEqual(['e4']);
+    expect(detected.evidenceStamps).toEqual([100]);
+    expect(tracker.submit(start, early(210)).moves).toBeUndefined();
+  });
+  it('holds the fast path for a source alone, uncertain shadows, and occlusion', () => {
+    const next = play(start.fen(), 'e4');
+    for (const input of ['source', 'shadow', 'occluded']) {
+      const tracker = new MoveTracker();
+      if (input === 'occluded') tracker.submit(start, reading(start.fen(), 30, { occluded: true }));
+      for (const stamp of [100, 150]) {
+        const observation = reading(next.fen(), stamp);
+        observation.squares[52].difference = input === 'shadow' ? 19 : 2;
+        if (input === 'source') observation.squares[36].state = '-';
+        expect(tracker.submit(start, observation).moves).toBeUndefined();
+      }
+    }
+  });
+  it('uses a full periodic sweep while refreshing changed and newly committed ROIs', () => {
+    const tracker = new RoiClassifier();
+    tracker.setPosition(pattern);
+    const original = describePixels(rendered(pattern));
+    expect(tracker.inspect(original, model, 0).refreshed).toBe(64);
+    expect(tracker.inspect(original, model, 40).refreshed).toBeLessThan(64);
+    const next = positionPattern(play(start.fen(), 'e4').fen());
+    const moved = describePixels(rendered(next));
+    const changes = tracker.inspect(moved, model, 90);
+    expect([changes.squares[52].state, changes.squares[36].state]).toEqual(['-', 'w']);
+    tracker.setPosition(next);
+    expect(tracker.inspect(moved, model, 130).refreshed).toBeGreaterThanOrEqual(2);
+    expect(tracker.inspect(moved, model, 240).refreshed).toBe(64);
+  });
+  it('starts Black at the first White evidence and charges only the player on move', () => {
+    const armed = makeClock(5, 2, 'w', true);
+    const afterWhite = confirmPhysicalTurn(armed, 'w', 'b', 700, true);
+    expect(afterWhite).toMatchObject({ active: 'b', ms: { w: 300000, b: 300000 }, since: 700, started: true });
+    const afterBlack = confirmPhysicalTurn(afterWhite, 'b', 'w', 1500, false);
+    expect(afterBlack).toMatchObject({ active: 'w', ms: { w: 300000, b: 301200 }, since: 1500 });
+    expect(confirmPhysicalTurn(pauseClock(afterBlack, 1600), 'w', 'b', 1700, false).since).toBeNull();
+  });
   it('retains motion onset separately from stable position evidence and confirmation', () => {
     const tracker = new MoveTracker();
     tracker.submit(start, reading(start.fen(), 100, { motion: 0.12 }));
@@ -211,7 +260,7 @@ describe('vision and legal chess state', () => {
     const recovered = settle(tracker, start, next.fen(), 360);
     expect(recovered.moves?.map(m => m.san)).toEqual(['e4', 'e5']);
     expect(recovered.evidenceStamps).toEqual([280, 360]);
-    expect(recovered.moveStamps?.[1]).toBeGreaterThan(360);
+    expect(recovered.moveStamps).toEqual([280, 360]);
   });
   it.each([1000, 750, 500, 250])('replays a %i ms pair with two legal records and distinct clock handoffs', interval => {
     const game = new Chess();

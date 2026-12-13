@@ -34,12 +34,39 @@ function match(expected: SquareState[], squares: SquareFeature[], before: Square
   });
 }
 
+function clearQuietMove(game: Chess, before: SquareState[], previous: Observation, current: Observation): Move | undefined {
+  let from = -1, to = -1;
+  const color = game.turn();
+  for (let i = 0; i < 64; i++) {
+    const square = current.squares[i];
+    if (square.state === '?' || square.state === '*') return;
+    if (square.state === before[i]) continue;
+    if (previous.squares[i].state !== square.state || square.motion > 0.10) return;
+    if (from === -1 && before[i] === color && square.state === '-' && [square, previous.squares[i]]
+      .every(read => read.confidence >= 0.70 && read.difference < 14)) from = i;
+    else if (to === -1 && before[i] === '-' && square.state === color && [square, previous.squares[i]]
+      .every(read => read.confidence >= 0.48 && read.occupancy >= 0.20)) to = i;
+    else return;
+  }
+  if (from === -1 || to === -1) return;
+  const fromSquare = squareAt(from), toSquare = squareAt(to);
+  // If kingside or queenside castling is still possible, its rook may be in transit.
+  const rights = game.getCastlingRights(color);
+  const home = color === 'w' ? '1' : '8';
+  if ((rights.k && fromSquare === 'h' + home && toSquare === 'f' + home) ||
+      (rights.q && fromSquare === 'a' + home && toSquare === 'd' + home)) return;
+  const candidates = game.moves({ square: fromSquare as Move['from'], verbose: true }).filter(move =>
+    move.to === toSquare && !move.captured && !move.promotion && !move.isKingsideCastle() && !move.isQueensideCastle());
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
 const same = (a: Observation, b: Observation) => a.squares.every((s, i) => s.state === b.squares[i].state);
 
 export class MoveTracker {
   private recent: Observation[] = [];
   private stableAt = 0;
   private stableFrames = 0;
+  private needsLongVerification = false;
   private motionAt: number | undefined;
   private shiftedAt: number | undefined;
   private locked = false;
@@ -53,6 +80,7 @@ export class MoveTracker {
     this.recent = [];
     this.stableAt = 0;
     this.stableFrames = 0;
+    this.needsLongVerification = false;
     this.motionAt = undefined;
     this.shiftedAt = undefined;
     this.locked = false;
@@ -67,6 +95,7 @@ export class MoveTracker {
     if (this.locked) return { state: 'RECALIBRATION_REQUIRED' };
     if (reading.shifted && reading.motion < 0.055) {
       this.shiftedAt ??= reading.stamp;
+      this.needsLongVerification = true;
       this.motionAt = undefined;
       this.stableAt = reading.stamp;
       this.signature = '';
@@ -85,6 +114,7 @@ export class MoveTracker {
     while (this.recent.length > 96 || this.recent[0].stamp < reading.stamp - 2600) this.recent.shift();
     if (reading.occluded || reading.motion > 0.035) {
       this.motionAt ??= reading.stamp;
+      if (reading.occluded || reading.shifted) this.needsLongVerification = true;
       this.stableAt = reading.stamp;
       this.signature = '';
       this.recovery = undefined;
@@ -100,9 +130,16 @@ export class MoveTracker {
     }
     const duration = reading.stamp - this.stableAt;
     this.stableFrames++;
+    if (this.stableFrames === 2 && !this.needsLongVerification && previous && previous.stamp === this.stableAt &&
+      duration >= 24 && duration <= 180 && !previous.shifted && !reading.shifted &&
+      !previous.occluded && game.fen() !== this.lastCommittedFen && !game.isGameOver()) {
+      const fast = clearQuietMove(game, expected, previous, reading);
+      if (fast) return this.confirm(game, [fast], reading, duration);
+    }
     if (this.stableFrames < 3 || duration < 160) return { state: 'SETTLING' };
     if (match(expected, reading.squares, expected)) {
       this.baseline = reading.squares;
+      this.needsLongVerification = false;
       this.motionAt = undefined;
       return { state: 'IDLE' };
     }
@@ -115,7 +152,7 @@ export class MoveTracker {
     const key = game.fen() + ':' + signature + ':' + this.stableAt;
     if (this.recovery?.key === key) return this.recovery.result;
     const recovery = this.recover(game, reading);
-    if (recovery.proven.length === 1) return this.confirm(game, recovery.proven[0].moves, reading, duration, [recovery.proven[0].stamp, reading.stamp]);
+    if (recovery.proven.length === 1) return this.confirm(game, recovery.proven[0].moves, reading, duration, [recovery.proven[0].stamp, this.stableAt]);
     const result: TrackerUpdate = recovery.possible.length
       ? { state: 'AMBIGUOUS', candidates: recovery.possible.slice(0, 8), evidenceStamps: [undefined, this.stableAt], motionAt: this.motionAt }
       : { state: 'ILLEGAL' };
@@ -129,10 +166,11 @@ export class MoveTracker {
     this.baseline = reading.squares;
     this.recent = [];
     this.signature = '';
-    const evidenceStamps = moveStamps ? [moveStamps[0], this.stableAt] : [this.stableAt];
+    const evidenceStamps = moveStamps ?? [this.stableAt];
     const motionAt = this.motionAt;
     this.motionAt = undefined;
-    return { state: 'CONFIRMED', moves, latency, moveStamps, evidenceStamps, motionAt };
+    this.needsLongVerification = false;
+    return { state: 'CONFIRMED', moves, latency, moveStamps: evidenceStamps, evidenceStamps, motionAt };
   }
 
   private recover(game: Chess, reading: Observation) {

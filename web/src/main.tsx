@@ -5,10 +5,10 @@ import { Chessboard } from 'react-chessboard';
 import { Camera, ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, Database, Download, History, Maximize, RotateCcw } from 'lucide-react';
 import { CameraPanel } from './camera-panel';
 import { useCamera } from './camera';
-import { correctClock, makeClock, pauseClock, presets, pressClock, resumeClock, snapshot, type Clock } from './clock';
+import { confirmPhysicalTurn, correctClock, makeClock, pauseClock, presets, pressClock, resumeClock, snapshot, type Clock } from './clock';
 import { oriented, squareAt, validCorners, type Orientation, type Point } from './geometry';
 import { readLocale, translator, type Key, type Locale } from './i18n';
-import { MoveTracker, positionPattern, type TrackingState } from './move-tracker';
+import { positionPattern, type TrackingState } from './move-tracker';
 import { ReviewPanel } from './review-panel';
 import { DatasetStudio } from './dataset-studio';
 import { GameLibrary } from './game-library';
@@ -74,7 +74,6 @@ function App() {
   const [model, setModel] = useState<VisionModel | null>(null);
   const [saved, setSaved] = useState<SavedCalibration | undefined>();
   const [tracking, setTracking] = useState(false);
-  const tracker = useRef(new MoveTracker());
   const [trackStatus, setTrackStatus] = useState<TrackingState>('IDLE');
   const [reading, setReading] = useState(false);
   const [scanError, setScanError] = useState<Key | null>(null);
@@ -120,10 +119,12 @@ function App() {
       next.setHeader('Result', timeoutResult(next, clock.flagged));
       commit({ ...own, pgn: next.pgn(), clock, finished: true, updated: new Date().toISOString() });
       clearCandidates();
+      vision.track(null);
+      setTracking(false);
     } else commit({ ...own, clock, updated: new Date().toISOString() });
   }
 
-  function append(sequence: InputMove[], stamp = performance.now(), moveStamps?: number[], evidenceStamps?: Array<number | undefined>) {
+  function append(sequence: InputMove[], stamp = performance.now(), moveStamps?: number[], evidenceStamps?: Array<number | undefined>, physical = false) {
     const own = current.current;
     if (own.finished) return false;
     try {
@@ -131,6 +132,7 @@ function App() {
       const records = [...own.records];
       const confirmedAt = new Date(performance.timeOrigin + performance.now()).toISOString();
       let clock = own.clock;
+      let lastMoveAt = stamp;
       for (const [index, proposed] of sequence.entries()) {
         const effectiveStamp = Math.max(clock.since ?? 0, moveStamps?.[index] ?? stamp);
         clock = snapshot(clock, effectiveStamp);
@@ -138,8 +140,10 @@ function App() {
         if (next.isGameOver()) return false;
         const { from, to, promotion } = proposed;
         const move = next.move({ from, to, promotion });
-        if (clock.automatic && clock.since !== null) clock = pressClock(clock, move.color, next.turn(), effectiveStamp);
+        if (physical) clock = confirmPhysicalTurn(clock, move.color, next.turn(), effectiveStamp, records.length === 0);
+        else if (clock.automatic && clock.since !== null) clock = pressClock(clock, move.color, next.turn(), effectiveStamp);
         else if (!clock.started) clock = { ...clock, active: next.turn() };
+        lastMoveAt = effectiveStamp;
         const evidenceStamp = evidenceStamps?.[index];
         records.push({ stamp: new Date(performance.timeOrigin + effectiveStamp).toISOString(), clock: { ...clock.ms },
           confirmedAt, evidenceAt: evidenceStamp === undefined ? undefined : new Date(performance.timeOrigin + evidenceStamp).toISOString(),
@@ -147,7 +151,7 @@ function App() {
       }
       const result = clock.flagged ? timeoutResult(next, clock.flagged) : resultOf(next);
       next.setHeader('Result', result);
-      commit({ ...own, mode, pgn: next.pgn(), records, clock: result === '*' ? clock : pauseClock(clock, stamp),
+      commit({ ...own, mode, pgn: next.pgn(), records, clock: result === '*' ? clock : pauseClock(clock, lastMoveAt),
         updated: new Date().toISOString(), finished: result !== '*' });
       setPly(null);
       setSelected(null);
@@ -161,10 +165,17 @@ function App() {
     setCandidateReady(false);
     setCandidates(previous => previous.length ? [] : previous);
   }
-  const vision = useVision(video, mode === 'browser' && !!settings, cornerOrder, model, wizard && phase >= 2, frame => {
+  function applyPhysical(sequence: InputMove[], stamp: number, moveStamps?: number[], evidenceStamps?: Array<number | undefined>) {
+    const before = current.current.records.length;
+    const applied = append(sequence, stamp, moveStamps, evidenceStamps, true);
+    if (current.current.finished) vision.track(null);
+    else vision.commitMoves(sequence.slice(0, current.current.records.length - before)
+      .map(move => move.from + move.to + (move.promotion ?? '')));
+    return applied;
+  }
+
+  const vision = useVision(video, mode === 'browser' && !!settings, cornerOrder, model, wizard && phase >= 2, (stamp, update) => {
     if (phase !== 7 || !tracking || current.current.finished) return;
-    const activeGame = current.current.pgn === session.pgn ? game : parsePgn(current.current.pgn);
-    const update = tracker.current.submit(activeGame, frame);
     setTrackStatus(previous => previous === 'CONFIRMED' && update.state === 'SETTLING' ? previous : update.state);
     if (update.candidates) {
       candidateTiming.current = { ...update, availableAt: performance.now() };
@@ -179,11 +190,11 @@ function App() {
       setCandidates(previous => previous.every(line => line.length === 1 && line[0].promotion)
         ? previous : []);
     } else clearCandidates();
-    if (update.moves && append(update.moves, frame.stamp, update.moveStamps, update.evidenceStamps)) {
+    if (update.moves && applyPhysical(update.moves, stamp, update.moveStamps, update.evidenceStamps)) {
       setConfirmation(update.latency ?? 0);
       setMotionConfirmation(update.motionAt === undefined ? null : performance.now() - update.motionAt);
     }
-    if (update.state === 'RECALIBRATION_REQUIRED') setTracking(false);
+    if (update.state === 'RECALIBRATION_REQUIRED') { vision.track(null); setTracking(false); }
   });
 
   useEffect(() => {
@@ -269,7 +280,7 @@ function App() {
     setPhase(next);
     setScanError(null);
     setReading(false);
-    if (next !== 7) { setTracking(false); clearCandidates(); }
+    if (next !== 7) { vision.track(null); setTracking(false); clearCandidates(); }
   }
   function resetCalibration() {
     setPoints([]);
@@ -307,7 +318,7 @@ function App() {
       if (kind === 'verify' && (begin || phase === 7)) {
         setPhase(7);
         setTracking(true);
-        tracker.current.reset();
+        vision.track(current.current.pgn);
         setTrackStatus('IDLE');
         setPanel('moves');
         setPly(null);
@@ -323,7 +334,7 @@ function App() {
     clearCandidates();
     setMotionConfirmation(null);
     setConfirmation(0);
-    tracker.current.reset();
+    vision.track(null);
   }
   function reroute(next: GameMode) {
     if (next !== 'browser') { camera.stop(); changePhase(0); }
@@ -454,6 +465,7 @@ function App() {
     ['transferFailures', settings ? String(vision.stats.transferFailures) : '—'],
     ['frameTransport', vision.stats.transport === 'videoFrame' ? 'VideoFrame → OffscreenCanvas' : vision.stats.transport === 'imageData' ? 'Canvas → ImageData' : '—'],
     ['occupancyConfidence', vision.stats.occupancyConfidence === null ? '—' : Math.round(vision.stats.occupancyConfidence * 100) + '%'],
+    ['refreshedSquares', vision.stats.refreshed === null ? '—' : vision.stats.refreshed + ' / 64'],
     ['uncertainSquares', vision.stats.uncertain === null ? '—' : vision.stats.uncertain + ' / 64'],
     ['dropped', settings ? String(vision.stats.dropped) : '—'],
     ['memory', vision.stats.memory ? (vision.stats.memory / (1024 * 1024)).toFixed(1) + ' MiB' : '—'],
@@ -565,11 +577,12 @@ function App() {
                 onClick={() => {
                   if (!latestCandidates.current.includes(sequence) || performance.now() - (candidateTiming.current.availableAt ?? -Infinity) > 1000) return;
                   const { evidenceStamps, motionAt } = candidateTiming.current;
-                  if (append(sequence, performance.now(), undefined, evidenceStamps)) {
+                  const stamp = performance.now();
+                  const evidenceTimes = sequence.length === 1 && evidenceStamps?.[0] !== undefined ? [evidenceStamps[0]] : undefined;
+                  if (applyPhysical(sequence, stamp, evidenceTimes, evidenceStamps)) {
                     setMotionConfirmation(motionAt === undefined ? null : performance.now() - motionAt);
                     setConfirmation(0);
                     clearCandidates();
-                    tracker.current.reset();
                     setTrackStatus('CONFIRMED');
                   }
                 }}>{sequence.length === 1 && sequence[0].promotion ? t(sequence[0].promotion as Choice) : sequence.map(m => m.san).join(' ')}</button>)}</div>

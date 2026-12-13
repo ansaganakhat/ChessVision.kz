@@ -4,7 +4,7 @@ export const resolutions = [[2560, 1440], [1920, 1080], [1280, 720], [2592, 1944
 export type CameraPreference = { deviceId: string; size: number; fps: number };
 export type CameraIssue = 'unsupported' | 'denied' | 'missing' | 'busy' | 'lost' | 'failed';
 type Controls = MediaTrackCapabilities & Record<string, unknown>;
-const defaults: CameraPreference = { deviceId: '', size: 0, fps: 30 };
+const defaults: CameraPreference = { deviceId: '', size: 5, fps: 30 };
 
 function restore(): CameraPreference {
   try {
@@ -28,7 +28,9 @@ export function cameraIssue(error: unknown): CameraIssue {
 
 export async function openCamera(api: MediaDevices, preference: CameraPreference) {
   const selectedDevice = preference.deviceId ? { deviceId: { exact: preference.deviceId } } : {};
-  for (const [width, height] of resolutions.slice(preference.size, preference.size < 3 ? 3 : resolutions.length)) {
+  const choices = preference.size === 5 ? [resolutions[5], resolutions[4], resolutions[3]]
+    : resolutions.slice(preference.size, preference.size < 3 ? 3 : resolutions.length);
+  for (const [width, height] of choices) {
     try {
       return await api.getUserMedia({
         audio: false,

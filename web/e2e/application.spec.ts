@@ -123,6 +123,9 @@ test('fixture camera, calibration, legal capture, occlusion, realignment and dis
   const start = Date.now();
   await page.evaluate(() => window.cameraFixture.hand(false));
   await expect(page.getByTestId('move-list')).toContainText('e4');
+  const firstPhysicalTurn = await page.evaluate(() => JSON.parse(localStorage.getItem('cv.active-session.v1')!));
+  expect(firstPhysicalTurn.clock).toMatchObject({ automatic: true, started: true, active: 'b' });
+  expect(firstPhysicalTurn.clock.ms.w).toBe(300000);
   console.log('Fixture hand-clear to e4 DOM ' + (Date.now() - start) + ' ms, ' +
     await page.locator('.compact .measurements').innerText());
   await page.evaluate(fen => window.cameraFixture.put(fen), E4_D5);

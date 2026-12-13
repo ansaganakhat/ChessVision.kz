@@ -90,3 +90,31 @@ Each committed ply stores its SAN in PGN and retains the clock handoff timestamp
 The new measurements establish a static USB profile only. They do not establish sustained 30 FPS processing, subsecond physical move reliability or new field precision and recall. The controlled move trials remain pending. See [Controlled USB camera acceptance](USB_ACCEPTANCE.md).
 
 Final regressions passed. Typecheck, production build, 28 unit tests, six browser tests and four legacy Python tests completed successfully. The browser suite included the animation/Canvas fallback, stalled-camera and occlusion safeguards for pending promotion, SAN and clock metadata, Dataset Studio export, replay through checkmate, Stockfish WASM and the supplied board image. The synthetic capture fixture sampled 27.7 presented FPS and 20.8 processed FPS in its final diagnostic window with the measured Canvas route. It recorded 11 presentation gaps and 191 busy-worker skips during the fixture session. These values do not describe physical USB performance.
+
+## High-speed occupancy tracker compared with b02965e
+
+Tracking now keeps a per-square normalized reference, occupancy, color and confidence in the worker. The authoritative chess.js game provides piece identity. IndexedDB saves the 64 calibrated square polygons and the empty-board and color model. The PGN and clock records persist across sessions. The worker still samples alignment and motion on each processed frame. It evaluates changed and uncertain squares first and sweeps the whole board every 240 ms of processed-frame time, after occlusion, and during alignment changes.
+
+The two-frame path requires a unique legal ordinary move, two matching clear observations, and strong evidence at both the source and destination. A source shadow, occlusion, capture, castling, en passant, promotion or ambiguity retains longer verification. The worker waits for an ordered acknowledgment from the game state before proposing another move. Two-ply recovery requires camera evidence of the intervening position to commit automatically. The per-move record preserves the evidence time, clock time, confirmation time and active color alongside SAN from the PGN.
+
+### Recorded USB frame benchmark
+
+Both revisions used the same three 640 × 480 frames previously recorded with the physical USB camera. The empty frame calibrated the common model. Each run replayed nine initial-position frames and 18 post-e4 frames at scheduled 40 ms intervals. Both revisions used the same pixel bytes and perspective map. After 18 warmup runs, 120 alternating runs per revision measured descriptor extraction, occupancy classification, legal matching and applying each recognized move. The benchmark ran on the Windows host in Node. It excluded browser frame delivery, video transfer, Canvas readback, rendering and physical motion.
+
+| Measure | b02965e | New tracker |
+| --- | ---: | ---: |
+| Timed frames | 3,240 | 3,240 |
+| Per-frame median | 4.15 ms | 2.97 ms |
+| Per-frame p95 | 10.34 ms | 8.24 ms |
+| Median squares reclassified per frame | 64 | 6 |
+| Mean squares reclassified per frame | 64 | 18.70 |
+| SAN per replay | one e4 | one e4 |
+| Clear evidence to confirmation on replay timeline | 360 ms | 360 ms |
+
+All 64 occupancy and color labels matched between versions on all 27 scheduled frames. The vacated e2 square had heuristic confidence 0.40, below the 0.70 cutoff for the two-frame path. The automated high-confidence fixture confirmed 55 ms after its first clear observation. Automated observation replays at 1,000, 750, 500 and 250 ms preserved move order, separate evidence timestamps and clock handoffs. Those intervals describe the replay inputs.
+
+### Regression and hardware acceptance
+
+- Type check and production build passed. The final suite ran 32 unit tests, six Chrome browser tests and four legacy tracker tests.
+- Chrome exercises the native video callback and Canvas fallback, starting-position verification, first automatic clock activation, occlusion, alignment, captures, promotion, full-game checkmate, Stockfish, replay and Dataset Studio. In one 960 × 720 rendered fixture window, the app reported 27.4 presented FPS and 4.3 processed FPS, with 112.7 ms mean frame draw and readback and 6.0 ms mean subsequent vision work. These figures describe that fixture window.
+- Live USB throughput and move reliability still require the [controlled USB camera acceptance protocol](USB_ACCEPTANCE.md). The 25–30 processed FPS and 50–150 ms high-confidence physical confirmation targets remain open, along with qualifying physical rapid-pair intervals and a full physical game on this build.

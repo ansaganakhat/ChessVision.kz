@@ -1,21 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BOARD_SIZE, type Point } from './geometry';
-import type { Observation, SquareState, VisionModel } from './vision';
+import type { SquareState, VisionModel } from './vision';
+import type { TrackerUpdate } from './move-tracker';
 import type { Scan, ScanResult, WorkerInput, WorkerOutput } from './vision.worker';
 
 const emptyStats = { capture: 0, processing: 0, latency: 0, acquisition: 0, dropped: 0,
   presentationGaps: 0, backpressure: 0, transferFailures: 0, readback: 0, vision: 0,
-  occupancyConfidence: null as number | null, uncertain: null as number | null,
+  occupancyConfidence: null as number | null, refreshed: null as number | null, uncertain: null as number | null,
   transport: null as 'videoFrame' | 'imageData' | null, memory: 0 };
 const probeSize = 8;
 const medianTail = (samples: number[]) => [...samples.slice(2)].sort((a, b) => a - b)[Math.floor((samples.length - 2) / 2)];
 
 export function useVision(video: React.RefObject<HTMLVideoElement>, active: boolean, corners: Point[] | null,
-  model: VisionModel | null, showPreview: boolean, onReading: (reading: Observation) => void) {
+  model: VisionModel | null, showPreview: boolean, onReading: (stamp: number, update: TrackerUpdate) => void) {
   const worker = useRef<Worker | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const callback = useRef(onReading);
   const sequence = useRef(0);
+  const trackingVersion = useRef(0);
   const scanId = useRef(0);
   const pending = useRef<{ id: number; callback: (value: ScanResult) => void } | null>(null);
   const [stats, setStats] = useState(emptyStats);
@@ -34,7 +36,7 @@ export function useVision(video: React.RefObject<HTMLVideoElement>, active: bool
     let lastVideoStamp = -1, lastPresented = 0, lastReport = performance.now();
     let presentationGaps = 0, backpressure = 0, transferFailures = 0, latency = 0, acquisition = 0, timedFrames = 0;
     let readback = 0, vision = 0, localReadback = 0, submittedAt = 0;
-    let occupancyConfidence: number | null = null, uncertain: number | null = null;
+    let occupancyConfidence: number | null = null, uncertain: number | null = null, refreshed: number | null = null;
     let transport: typeof emptyStats.transport = null;
     let transferable = typeof VideoFrame === 'function' && typeof OffscreenCanvas === 'function';
     let useTransfer = transferable;
@@ -62,7 +64,7 @@ export function useVision(video: React.RefObject<HTMLVideoElement>, active: bool
         selected = true;
         return;
       }
-      if (!selected && data.observation && !data.observation.occluded && !data.observation.shifted && !pending.current && transport) {
+      if (!selected && data.evidence && !data.evidence.occluded && !data.evidence.shifted && !pending.current && transport) {
         probes[transport].push(performance.now() - submittedAt);
         if (transport === 'videoFrame' && probes.videoFrame.length === probeSize) useTransfer = false;
         if (transport === 'imageData') {
@@ -87,19 +89,12 @@ export function useVision(video: React.RefObject<HTMLVideoElement>, active: bool
       if (data.preview) {
         canvas.current?.getContext('2d')?.putImageData(new ImageData(data.preview as Uint8ClampedArray<ArrayBuffer>, BOARD_SIZE, BOARD_SIZE), 0, 0);
       }
-      if (data.observation) {
-        const squares = data.observation.squares;
-        if (data.observation.occluded || data.observation.shifted) {
-          uncertain = null;
-          occupancyConfidence = null;
-        } else {
-          uncertain = squares.filter(square => square.state === '*' || square.state === '?').length;
-          occupancyConfidence = squares.reduce((sum, square) => {
-            if (square.state === '*' || square.state === '?') return sum;
-            return sum + (square.state === '-' ? square.confidence : Math.min(1, 0.5 + square.occupancy));
-          }, 0) / squares.length;
-        }
-        callback.current(data.observation);
+      if (data.evidence) {
+        const { stamp, occluded, shifted } = data.evidence;
+        uncertain = occluded || shifted ? null : data.evidence.uncertain;
+        occupancyConfidence = occluded || shifted ? null : data.evidence.confidence;
+        refreshed = data.evidence.refreshed;
+        if (data.tracking?.version === trackingVersion.current) callback.current(stamp, data.tracking.update);
       }
     };
     instance.onerror = () => {
@@ -111,14 +106,14 @@ export function useVision(video: React.RefObject<HTMLVideoElement>, active: bool
     const native = typeof source.requestVideoFrameCallback === 'function';
     const statsTimer = window.setInterval(() => {
       const now = performance.now();
-      if (framesOut === 0) { occupancyConfidence = null; uncertain = null; }
+      if (framesOut === 0) { occupancyConfidence = null; uncertain = null; refreshed = null; }
       const elapsed = (now - lastReport) / 1000;
       const memory = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory;
       setStats({ capture: framesIn / elapsed, processing: framesOut / elapsed,
         latency: framesOut ? latency / framesOut : 0, acquisition: timedFrames ? acquisition / timedFrames : 0,
         dropped: presentationGaps + backpressure + transferFailures, presentationGaps, backpressure, transferFailures, transport,
         readback: framesOut ? readback / framesOut : 0, vision: framesOut ? vision / framesOut : 0,
-        occupancyConfidence, uncertain, memory: memory?.usedJSHeapSize ?? 0 });
+        occupancyConfidence, uncertain, refreshed, memory: memory?.usedJSHeapSize ?? 0 });
       lastReport = now;
       framesIn = 0;
       framesOut = 0;
@@ -193,7 +188,7 @@ export function useVision(video: React.RefObject<HTMLVideoElement>, active: bool
   useEffect(() => {
     sequence.current += 1;
     pending.current = null;
-    setStats(previous => ({ ...previous, occupancyConfidence: null, uncertain: null }));
+    setStats(previous => ({ ...previous, occupancyConfidence: null, uncertain: null, refreshed: null }));
     worker.current?.postMessage({ type: 'configure', generation: sequence.current, corners, model,
       preview: showPreview } satisfies WorkerInput);
   }, [active, corners, model, showPreview]);
@@ -205,5 +200,14 @@ export function useVision(video: React.RefObject<HTMLVideoElement>, active: bool
     worker.current.postMessage({ type: 'scan', scan: kind, id, expected, fen } satisfies WorkerInput);
     return true;
   }, []);
-  return { stats: active ? stats : emptyStats, workerError: active && workerError, scan, canvas };
+  const track = useCallback((pgn: string | null) => {
+    const version = ++trackingVersion.current;
+    worker.current?.postMessage({ type: 'track', version, pgn } satisfies WorkerInput);
+  }, []);
+
+  const commitMoves = useCallback((moves: string[]) => {
+    worker.current?.postMessage({ type: 'commit', version: trackingVersion.current, moves } satisfies WorkerInput);
+  }, []);
+
+  return { stats: active ? stats : emptyStats, workerError: active && workerError, scan, canvas, track, commitMoves };
 }

@@ -33,6 +33,14 @@ export function pressClock(clock: Clock, mover: Color, next: Color, now: number)
   return { ...charged, active: next, ms: { ...charged.ms, [mover]: charged.ms[mover] + charged.increment } };
 }
 
+export function confirmPhysicalTurn(clock: Clock, mover: Color, next: Color, stamp: number, firstMove: boolean) {
+  if (clock.automatic && clock.since === null && !clock.started && !clock.flagged && firstMove && mover === 'w') {
+    return resumeClock({ ...clock, active: next }, stamp);
+  }
+  return clock.automatic && clock.since !== null ? pressClock(clock, mover, next, stamp)
+    : !clock.started ? { ...clock, active: next } : clock;
+}
+
 export function correctClock(clock: Clock, w: number, b: number, active: Color, now: number): Clock {
   const ms = { w, b };
   return { ...clock, ms, active, since: clock.since !== null && ms[active] > 0 ? now : null, flagged: null };

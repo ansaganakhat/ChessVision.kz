@@ -71,3 +71,9 @@ export function warp(data: Uint8ClampedArray, map: Uint32Array, target = new Uin
   for (let i = 0; i < map.length; i++) output[i] = source[map[i] >>> 2];
   return target;
 }
+
+export function squareRegions(points: Point[], rotation: Orientation) {
+  const map = homography(UNIT, oriented(points, rotation));
+  return Array.from({ length: 64 }, (_, index) =>
+    UNIT.map(({ x, y }) => project(map, (index % 8 + x) / 8, (Math.floor(index / 8) + y) / 8)));
+}

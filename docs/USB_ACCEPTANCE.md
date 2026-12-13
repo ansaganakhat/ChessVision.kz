@@ -7,7 +7,7 @@ Run the same protocol at 1280 × 960 and 2592 × 1944 if both fit the complete b
 1. Record the application commit, browser version, USB camera label, track settings and lighting conditions.
 2. Open the production URL or the authenticated preview. Choose the camera by name.
 3. Calibrate each resolution independently. Verify all 64 squares with the rectified image, scan the empty board, then verify the starting position. Record any manual corner correction.
-4. Enable automatic clocks. Use a known time control such as 5 + 2. Keep the browser clock and the physical clock separate when measuring.
+4. Enable automatic clocks. Use a known time control such as 5 + 2. Leave the clock unstarted for the first-move trial and verify that the first physical White move starts Black at its camera evidence time. Keep the browser clock and the physical clock separate when measuring.
 5. For timing claims, use a separate camera at 120 FPS or higher to see the board and browser display together. Record a visible trial identifier. Keep this recording local. The 120 FPS clock gives roughly 8.3 ms timing granularity. If there is no independent recording, label the interval a browser-observed frame interval.
 
 ## Trials

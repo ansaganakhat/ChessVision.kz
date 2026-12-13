@@ -108,6 +108,7 @@ const language = {
   transferFailures: ['Failed frame transfers', 'Сәтсіз кадр тасымалы', 'Ошибки передачи кадров'],
   backpressure: ['Busy worker skips', 'Жұмысшы өткізіп алған кадрлар', 'Пропуски занятого обработчика'],
   occupancyConfidence: ['Occupancy confidence (heuristic)', 'Тор күйінің сенімі (эвристика)', 'Уверенность в занятости (эвристика)'],
+  refreshedSquares: ['Reclassified squares', 'Қайта жіктелген ұяшықтар', 'Повторно классифицированные клетки'],
   uncertainSquares: ['Uncertain squares', 'Күмәнді ұяшықтар', 'Неопределённые клетки'],
   frameTransport: ['Frame transport', 'Кадр тасымалы', 'Передача кадров'],
   confirmationMs: ['Stable to confirmed', 'Тұрақтанудан растауға дейін', 'От стабилизации до подтверждения'],

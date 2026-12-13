@@ -1,7 +1,7 @@
 import type { DatasetSample } from './dataset';
 import { Chess, type Color } from 'chess.js';
 import { makeClock, pauseClock, type Clock } from './clock';
-import { validCorners, type Orientation, type Point } from './geometry';
+import { squareRegions, validCorners, type Orientation, type Point } from './geometry';
 import type { VisionModel } from './vision';
 
 export type GameMode = 'browser' | 'manual' | 'demo' | 'legacy';
@@ -10,7 +10,7 @@ export type Session = {
   id: string; pgn: string; records: MoveRecord[]; clock: Clock; mode: GameMode;
   created: string; updated: string; finished: boolean;
 };
-export type SavedCalibration = { key: string; corners: Point[]; rotation: Orientation; model: VisionModel };
+export type SavedCalibration = { key: string; corners: Point[]; rotation: Orientation; model: VisionModel; squares?: Point[][] };
 const activeKey = 'cv.active-session.v1';
 
 export function calibrationKey(deviceId: string, width: number, height: number) {
@@ -35,7 +35,7 @@ export function newSession(mode: GameMode, game = new Chess(), finished = false)
   const result = header === '*' ? resultOf(game) : header;
   game.setHeader('Result', result);
   return { id: crypto.randomUUID(), pgn: game.pgn(), records: moves.map(() => ({ stamp: null, clock: null })),
-    clock: makeClock(5, 0, game.turn()), mode, created: now, updated: now, finished: finished || result !== '*' };
+    clock: makeClock(5, 0, game.turn(), mode === 'browser'), mode, created: now, updated: now, finished: finished || result !== '*' };
 }
 
 function validTimes(value: unknown): value is Record<Color, number> {
@@ -142,10 +142,10 @@ export async function restoreGames(games: Session[]) {
 }
 
 export const saveCalibration = (calibration: SavedCalibration) =>
-  transact('calibrations', 'readwrite', store => store.put(calibration));
+  transact('calibrations', 'readwrite', store => store.put({ ...calibration, squares: squareRegions(calibration.corners, calibration.rotation) }));
 export async function loadCalibration(key: string) {
   const item = await transact<SavedCalibration | undefined>('calibrations', 'readonly', store => store.get(key));
-  return item && validCorners(item.corners) && item.model?.reference?.samples instanceof Float32Array ? item : undefined;
+  return item && validCorners(item.corners) && item.model?.reference?.samples instanceof Float32Array ? { ...item, squares: squareRegions(item.corners, item.rotation) } : undefined;
 }
 export const deleteCalibration = (key: string) => transact('calibrations', 'readwrite', store => store.delete(key));
 
@@ -183,7 +183,7 @@ function portableCalibration(input: SerializedCalibration): SavedCalibration {
     !Number.isFinite(threshold) || threshold < 1 || threshold > 100 ||
     ![white, black].every(cluster => cluster && channels(cluster.mean, 3) &&
       channels(cluster.scale, 3) && cluster.scale.every(v => v > 0))) throw Error('Invalid calibration model');
-  return { ...input, model: { threshold, white, black, reference: {
+  return { ...input, squares: squareRegions(input.corners, input.rotation), model: { threshold, white, black, reference: {
     samples: new Float32Array(reference.samples), edges: new Float32Array(reference.edges),
   } } };
 }
