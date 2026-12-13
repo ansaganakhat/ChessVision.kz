@@ -12,7 +12,7 @@ export type WorkerInput =
   | { type: 'frame'; generation: number; data?: Uint8ClampedArray; frame?: VideoFrame; width: number; height: number; stamp: number };
 export type ScanResult = { type: 'scan'; scan: Scan; id: number; ok: boolean; corners?: Point[]; model?: VisionModel; sample?: { boxes: Box[]; rgba: Uint8ClampedArray }; error?: 'stable' | 'geometry' | 'position' };
 export type WorkerOutput = ScanResult |
-  { type: 'frame'; generation: number; duration: number; observation?: Observation; preview?: Uint8ClampedArray };
+  { type: 'frame'; generation: number; duration: number; readback: number; vision: number; processed: boolean; fallback?: boolean; observation?: Observation; preview?: Uint8ClampedArray };
 
 let configuration: Extract<WorkerInput, { type: 'configure' }> | undefined;
 let map: Uint32Array | undefined;
@@ -49,21 +49,28 @@ self.onmessage = ({ data }: MessageEvent<WorkerInput>) => {
     return;
   }
   const start = performance.now();
-  const result: Extract<WorkerOutput, { type: 'frame' }> = { type: 'frame', generation: data.generation, duration: 0 };
+  const result: Extract<WorkerOutput, { type: 'frame' }> = { type: 'frame', generation: data.generation, duration: 0, readback: 0, vision: 0, processed: false };
   try {
     if (!configuration || data.generation !== configuration.generation || !configuration.corners && scan?.scan !== 'auto') return;
     if (!scan && !configuration.model && (!configuration.preview || data.stamp - lastPreview <= 175)) return;
     let pixels = data.data;
     if (data.frame) {
-      if (!raster || raster.width !== data.width || raster.height !== data.height) {
-        raster = new OffscreenCanvas(data.width, data.height);
-        context = raster.getContext('2d', { willReadFrequently: true });
+      try {
+        if (!raster || raster.width !== data.width || raster.height !== data.height) {
+          raster = new OffscreenCanvas(data.width, data.height);
+          context = raster.getContext('2d', { willReadFrequently: true });
+        }
+        if (!context) throw Error('Could not initialize the worker canvas');
+        context.drawImage(data.frame, 0, 0, data.width, data.height);
+        pixels = context.getImageData(0, 0, data.width, data.height).data;
+        result.readback = performance.now() - start;
+      } catch {
+        result.fallback = true;
+        return;
       }
-      if (!context) throw Error('Could not initialize the worker canvas');
-      context.drawImage(data.frame, 0, 0, data.width, data.height);
-      pixels = context.getImageData(0, 0, data.width, data.height).data;
     }
     if (!pixels) return;
+    result.processed = true;
     if (scan?.scan === 'auto') {
       const corners = detectBoard({ data: pixels, width: data.width, height: data.height });
       finish(!!corners, corners ? { corners } : { error: 'geometry' });
@@ -74,13 +81,13 @@ self.onmessage = ({ data }: MessageEvent<WorkerInput>) => {
       map = warpMap(homography(UNIT, configuration.corners), data.width, data.height);
       mapSize = size;
     }
-    warp(pixels, map, board);
     if (configuration.preview && data.stamp - lastPreview > 175) {
+      warp(pixels, map, board);
       result.preview = board.slice();
       lastPreview = data.stamp;
     }
     if (!scan && !configuration.model) return;
-    const descriptor = describe(board);
+    const descriptor = describe(pixels, map);
     if (scan) {
       scan.start ??= data.stamp;
       scan.first ??= data.stamp;
@@ -97,6 +104,7 @@ self.onmessage = ({ data }: MessageEvent<WorkerInput>) => {
           else finish(false, { error: 'position' });
         } else if (scan.scan === 'dataset') {
           const boxes = configuration.model && scan.fen ? autoAnnotate(capture, configuration.model, scan.fen) : null;
+          if (boxes) warp(pixels, map, board);
           finish(!!boxes, boxes ? { sample: { boxes, rgba: board.slice() } } : { error: 'position' });
         } else if (scan.scan === 'verify') {
           const current = configuration.model;
@@ -119,6 +127,7 @@ self.onmessage = ({ data }: MessageEvent<WorkerInput>) => {
   } finally {
     data.frame?.close();
     result.duration = performance.now() - start;
+    if (result.processed) result.vision = Math.max(0, result.duration - result.readback);
     postMessage(result, result.preview ? { transfer: [result.preview.buffer] } : undefined);
   }
 };

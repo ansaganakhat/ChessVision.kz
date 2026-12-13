@@ -65,3 +65,28 @@ En passant 433 мс ішінде бір `exd6` ретінде жазылды. d6
 Тұрақтану үшін үш кадр және кемінде 330 мс қажет. Жаңартылған кадр жоспарлаушы бос жұмысшыға қосымша кідіріс қоспайды және бос калибрлеу көрінісі үшін кадрды қажет кезде ғана оқиды. Дәлелденген екі жүріс бірге жарияланса да, олардың камера дәлеліне сүйенген жеке сағат белгілері және растау уақыты сақталады. Дәлел жеткіліксіз болса, оператор шешеді. 1000, 750, 500 және 250 мс таза бақылау аралықтары автоматты қайталауда тексерілді. Нақты USB ойынын толық матқа дейін қайталау кейінге қалдырылды, автоматтандырылған жұмысшы сынағы бастапқы позициядан матқа дейін жүргізілді.
 
 Қорытынды браузер сынағында кеңейтілген калибрлеу, жабылу кезіндегі түрлену панелі, толық маттық ойын және WASM талдауы өтті. Canvas бейнесінің соңғы диагностикасы 28,6 FPS түсіру, 11,4 FPS өңдеу, 54,4 мс жұмысшы уақыты және 433 мс тұрақтанудан растауға дейінгі кідіріс көрсетті.
+
+## Frame pipeline follow-up after 6faab00
+
+A static-board A/B benchmark used the physical Streaming Webcams USB device in headless Chrome, with a 960 × 720 processing raster and the same calibrated geometry and classifier. Each transport was sampled for 27 frames per capture mode. The first four observations were discarded. The rows below are from the instrumented worker and capture harness, with the same one-frame-in-flight rule. They are short static-board observations, independent of game performance.
+
+| USB capture | Transport | Presented FPS | Processed FPS | Draw and readback median/p95 | Vision median/p95 | Submit to reply median/p95 |
+| --- | --- | ---: | ---: | --- | --- | --- |
+| 2592 × 1944 | Transferable VideoFrame and OffscreenCanvas | 30.2 | 8.1 | 92.2 / 116.9 ms | 7.6 / 14.1 ms | 105.2 / 130.7 ms |
+| 2592 × 1944 | Main Canvas and transferred ImageData buffer | 30.0 | 10.5 | 64.0 / 76.3 ms | 4.1 / 6.3 ms | 69.1 / 102.2 ms |
+| 1280 × 960 | Transferable VideoFrame and OffscreenCanvas | 30.4 | 16.7 | 24.7 / 38.0 ms | 4.4 / 12.2 ms | 34.8 / 60.0 ms |
+| 1280 × 960 | Main Canvas and transferred ImageData buffer | 29.0 | 22.8 | 17.7 / 23.8 ms | 3.1 / 6.2 ms | 22.0 / 30.1 ms |
+
+The two routes transfer ownership across the worker boundary. Canvas draw, readback and VideoFrame pixel conversion can still make copies. An exploratory full-resolution RGBA VideoFrame.copyTo call wrote 20.2 MB at 2592 × 1944 in 95.1 ms and 4.9 MB at 1280 × 960 in 25.7 ms. Those were single calls. This route is excluded from the release. The browser's video-frame callback is the primary scheduler. Animation callbacks and a transferable Canvas buffer cover unavailable APIs.
+
+The production selector keeps large-frame readback off the UI thread when supported. On smaller streams it compares warm samples and prefers main Canvas only when median main-thread readback is at most 24 ms and median round trip improves by more than 15%. It stops the main-thread trial early after two readbacks above 30 ms. High-resolution Canvas was faster in this benchmark, but its 64 ms median readback blocked the main thread. The two paths produce the same class of RGB inputs through device-dependent browser rendering. Hardware results can differ across browser, camera and acceleration settings.
+
+On one real-camera image, 120 interleaved samples compared the full perspective warp plus description with direct descriptor reads through the same source map. All pixel-derived square features and board-edge readings were exactly equal. Median/p95 fell from 4.8/7.0 ms to 2.2/3.0 ms. The full corrected raster is materialized only when a preview or dataset image needs it. The automated regression also checks equality with a nontrivial homography and compares the resulting classifications. Stabilization now maintains a running count of consecutive evidence frames with the existing three-frame and 330 ms guards.
+
+Diagnostics distinguish browser-presented and processed FPS, browser presentation gaps, busy-worker skips and failed transfers. They also show readback, processing after readback and the first observed motion to the confirmation decision. A frozen stream ages out the live readings and its promotion choices become unavailable until fresh evidence arrives. Uncertain square count and heuristic occupancy confidence summarize current board evidence. The confidence percentage is an engineering signal and is not an empirical accuracy rate.
+
+Each committed ply stores its SAN in PGN and retains the clock handoff timestamp, active side, clock snapshot, confirmation timestamp and separate camera evidence timestamp when available. If a sequence was recovered, the confirmed plies can share the confirmation instant while keeping distinct camera and clock timestamps. Missing intermediate evidence is represented as unavailable.
+
+The new measurements establish a static USB profile only. They do not establish sustained 30 FPS processing, subsecond physical move reliability or new field precision and recall. The controlled move trials remain pending. See [Controlled USB camera acceptance](USB_ACCEPTANCE.md).
+
+Final regressions passed. Typecheck, production build, 28 unit tests, six browser tests and four legacy Python tests completed successfully. The browser suite included the animation/Canvas fallback, stalled-camera and occlusion safeguards for pending promotion, SAN and clock metadata, Dataset Studio export, replay through checkmate, Stockfish WASM and the supplied board image. The synthetic capture fixture sampled 27.7 presented FPS and 20.8 processed FPS in its final diagnostic window with the measured Canvas route. It recorded 11 presentation gaps and 191 busy-worker skips during the fixture session. These values do not describe physical USB performance.

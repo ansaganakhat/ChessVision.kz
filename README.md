@@ -35,6 +35,7 @@ Playwright әдепкі бойынша Windows-та орнатылған Google 
 - [Калибрлеу және ойын жүргізу](docs/CALIBRATION.md)
 - [Архитектура, сақтау және Stockfish бағасы](docs/ARCHITECTURE.md)
 - [Тест нәтижелері](docs/TEST_REPORT.md)
+- [USB камерасын қабылдау хаттамасы](docs/USB_ACCEPTANCE.md)
 - [Vercel және GitHub](docs/DEPLOYMENT.md)
 - [Деректер студиясы және YOLO экспорты](docs/DATASET_STUDIO.md)
 - [Фигураларды тану моделін әзірлеу](docs/MODEL_TRAINING.md)

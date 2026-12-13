@@ -29,9 +29,10 @@ const offsets = Array.from({ length: 64 * sampleCount }, (_, i) => {
 const rim = Array.from({ length: sampleCount }, (_, i) => i).filter(i =>
   i % step === 0 || i % step === step - 1 || i < step || i >= sampleCount - step);
 
-export function describe(data: Uint8ClampedArray): Descriptor {
+export function describe(data: Uint8ClampedArray, sourceOffsets?: Uint32Array): Descriptor {
   const samples = new Float32Array(offsets.length * 3);
-  offsets.forEach((at, i) => {
+  offsets.forEach((offset, i) => {
+    const at = sourceOffsets ? sourceOffsets[offset >>> 2] : offset;
     const r = data[at], g = data[at + 1], b = data[at + 2];
     samples[i * 3] = luma(r, g, b);
     samples[i * 3 + 1] = (r - g) * 0.8;
@@ -39,7 +40,8 @@ export function describe(data: Uint8ClampedArray): Descriptor {
   });
   const edges = new Float32Array(14 * 8 * 2);
   const gray = (x: number, y: number) => {
-    const j = (y * BOARD_SIZE + x) * 4;
+    const index = y * BOARD_SIZE + x;
+    const j = sourceOffsets ? sourceOffsets[index] : index * 4;
     return luma(data[j], data[j + 1], data[j + 2]);
   };
   for (let axis = 0; axis < 2; axis++) for (let line = 1; line < 8; line++) for (let tile = 0; tile < 8; tile++) {

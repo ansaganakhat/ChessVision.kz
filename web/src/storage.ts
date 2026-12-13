@@ -5,7 +5,7 @@ import { validCorners, type Orientation, type Point } from './geometry';
 import type { VisionModel } from './vision';
 
 export type GameMode = 'browser' | 'manual' | 'demo' | 'legacy';
-export type MoveRecord = { stamp: string | null; clock: Record<Color, number> | null; confirmedAt?: string; active?: Color };
+export type MoveRecord = { stamp: string | null; clock: Record<Color, number> | null; confirmedAt?: string; evidenceAt?: string; active?: Color };
 export type Session = {
   id: string; pgn: string; records: MoveRecord[]; clock: Clock; mode: GameMode;
   created: string; updated: string; finished: boolean;
@@ -54,6 +54,7 @@ export function validateSession(input: unknown): Session {
   if (game.history().length !== session.records.length ||
     session.records.some(r => !r || (r.stamp !== null && !Number.isFinite(Date.parse(r.stamp))) ||
       (r.clock !== null && !validTimes(r.clock)) ||
+      (r.evidenceAt !== undefined && !Number.isFinite(Date.parse(r.evidenceAt))) ||
       (r.confirmedAt !== undefined && !Number.isFinite(Date.parse(r.confirmedAt))) ||
       (r.active !== undefined && r.active !== 'w' && r.active !== 'b'))) throw Error('PGN and move metadata differ');
   const clock = session.clock;

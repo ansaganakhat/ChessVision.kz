@@ -126,6 +126,17 @@ describe('vision and legal chess state', () => {
     expect(scanMovement(describePixels(rendered(pattern, 24)), startFrame)).toBe(false);
     expect(scanMovement(describePixels(rendered(positionPattern(play(start.fen(), 'e4').fen()))), startFrame)).toBe(true);
   });
+  it('samples the same colors and alignment edges without materializing the corrected board', () => {
+    const data = rendered(pattern, 8, false, 3);
+    const corners = [{ x: 0.06, y: 0.08 }, { x: 0.92, y: 0.04 }, { x: 0.94, y: 0.91 }, { x: 0.08, y: 0.95 }];
+    const lookup = warpMap(homography(UNIT, oriented(corners, 90)), 640, 640);
+    const sparse = describePixels(data, lookup);
+    const complete = describePixels(warp(data, lookup));
+    expect(sparse.samples).toEqual(complete.samples);
+    expect(sparse.edges).toEqual(complete.edges);
+    expect(classify(sparse, model, undefined, 100).observation)
+      .toEqual(classify(complete, model, undefined, 100).observation);
+  });
   it('does not treat the shadow at the rim of the vacated e2 square as a piece', () => {
     const position = play(start.fen(), 'e4');
     const shape = describePixels(rendered(positionPattern(position.fen())));
@@ -179,6 +190,16 @@ describe('vision and legal chess state', () => {
     expect(tracker.submit(start, reading(next.fen(), 2100, { shifted: true })).state).toBe('RECALIBRATION_REQUIRED');
     expect(tracker.submit(start, reading(next.fen(), 2300)).state).toBe('RECALIBRATION_REQUIRED');
   });
+  it('retains motion onset separately from stable position evidence and confirmation', () => {
+    const tracker = new MoveTracker();
+    tracker.submit(start, reading(start.fen(), 100, { motion: 0.12 }));
+    const next = play(start.fen(), 'e4');
+    const update = settle(tracker, start, next.fen(), 180);
+    expect(update.moves?.map(move => move.san)).toEqual(['e4']);
+    expect(update.motionAt).toBe(100);
+    expect(update.evidenceStamps).toEqual([180]);
+    expect(update.latency).toBeGreaterThanOrEqual(330);
+  });
   it('recovers only a witnessed sequence and otherwise requests confirmation', () => {
     const first = play(start.fen(), 'e4');
     const next = play(first.fen(), 'e5');
@@ -187,7 +208,10 @@ describe('vision and legal chess state', () => {
     tracker.reset();
     tracker.submit(start, reading(first.fen(), 50));
     tracker.submit(start, reading(first.fen(), 280));
-    expect(settle(tracker, start, next.fen(), 360).moves?.map(m => m.san)).toEqual(['e4', 'e5']);
+    const recovered = settle(tracker, start, next.fen(), 360);
+    expect(recovered.moves?.map(m => m.san)).toEqual(['e4', 'e5']);
+    expect(recovered.evidenceStamps).toEqual([280, 360]);
+    expect(recovered.moveStamps?.[1]).toBeGreaterThan(360);
   });
   it.each([1000, 750, 500, 250])('replays a %i ms pair with two legal records and distinct clock handoffs', interval => {
     const game = new Chess();

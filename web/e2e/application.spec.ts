@@ -77,6 +77,20 @@ async function manualCorners(page: Page) {
   }
 }
 
+test('falls back to animation callbacks and Canvas when modern frame APIs are unavailable', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(HTMLVideoElement.prototype, 'requestVideoFrameCallback', { value: undefined });
+    Object.defineProperty(window, 'VideoFrame', { value: undefined });
+  });
+  await installFixture(page);
+  await connect(page);
+  await page.getByRole('button', { name: 'Diagnostics', exact: true }).click();
+  const diagnostics = page.locator('.game-panel .measurements');
+  await expect(diagnostics).toContainText('Canvas → ImageData');
+  await expect(diagnostics.locator('div').filter({ hasText: 'Capture FPS' })).toContainText(/[1-9]\d*\.\d/);
+  await expect(diagnostics.locator('div').filter({ hasText: 'Processing FPS' })).toContainText('—');
+});
+
 test('fixture camera, calibration, legal capture, occlusion, realignment and disconnect', async ({ page }) => {
   test.setTimeout(150_000);
   await installFixture(page);
@@ -132,7 +146,18 @@ test('fixture camera, calibration, legal capture, occlusion, realignment and dis
   await page.getByRole('button', { name: 'Resync and resume' }).click();
   await expect(page.getByText('Waiting for a move', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Diagnostics', exact: true }).click();
-  console.log('Fixture diagnostics ' + await page.locator('.game-panel .measurements').innerText());
+  const diagnostics = page.locator('.game-panel .measurements');
+  await expect(diagnostics).toContainText('Frame transport');
+  await expect(diagnostics.locator('div').filter({ hasText: 'Occupancy confidence' })).toContainText(/\d+%/);
+  await expect(diagnostics).toContainText('Busy worker skips');
+  const records = await page.evaluate(() => JSON.parse(localStorage.getItem('cv.active-session.v1')!).records);
+  expect(records).toHaveLength(3);
+  for (const entry of records) {
+    expect(Date.parse(entry.evidenceAt)).toBeLessThanOrEqual(Date.parse(entry.stamp));
+    expect(Date.parse(entry.stamp)).toBeLessThanOrEqual(Date.parse(entry.confirmedAt));
+  }
+  expect(records.map((entry: { active: string }) => entry.active)).toEqual(['b', 'w', 'b']);
+  console.log('Fixture diagnostics ' + await diagnostics.innerText());
   await page.evaluate(() => window.cameraFixture.shift(10));
   await expect(page.getByText('Camera alignment changed', { exact: true })).toBeVisible();
   await page.evaluate(() => window.cameraFixture.end());
@@ -154,6 +179,13 @@ test('fixture camera, calibration, legal capture, occlusion, realignment and dis
   await page.getByRole('button', { name: 'Pause tracking' }).waitFor();
   await page.evaluate(() => window.cameraFixture.put('3Nk2r/8/8/8/8/8/8/5RK1'));
   const knight = page.locator('.decision').getByRole('button', { name: 'Knight' });
+  await expect(knight).toBeEnabled();
+  const cameraPreview = page.getByLabel('Camera preview', { exact: true });
+  await cameraPreview.evaluate(video => (video as HTMLVideoElement).pause());
+  await expect(knight).toBeDisabled();
+  await expect(knight).toBeVisible();
+  await expect(page.getByTestId('move-list').getByRole('button')).toHaveCount(0);
+  await cameraPreview.evaluate(video => (video as HTMLVideoElement).play());
   await expect(knight).toBeEnabled();
   await page.evaluate(() => window.cameraFixture.hand(true));
   await expect(knight).toBeDisabled();

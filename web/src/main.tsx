@@ -79,6 +79,8 @@ function App() {
   const [reading, setReading] = useState(false);
   const [scanError, setScanError] = useState<Key | null>(null);
   const [confirmation, setConfirmation] = useState(0);
+  const [motionConfirmation, setMotionConfirmation] = useState<number | null>(null);
+  const candidateTiming = useRef<{ evidenceStamps?: Array<number | undefined>; motionAt?: number; availableAt?: number }>({});
   const [candidates, setCandidates] = useState<Move[][]>([]);
   const latestCandidates = useRef<Move[][]>([]);
   const [candidateReady, setCandidateReady] = useState(false);
@@ -121,12 +123,13 @@ function App() {
     } else commit({ ...own, clock, updated: new Date().toISOString() });
   }
 
-  function append(sequence: InputMove[], stamp = performance.now(), moveStamps?: number[]) {
+  function append(sequence: InputMove[], stamp = performance.now(), moveStamps?: number[], evidenceStamps?: Array<number | undefined>) {
     const own = current.current;
     if (own.finished) return false;
     try {
       const next = parsePgn(own.pgn);
       const records = [...own.records];
+      const confirmedAt = new Date(performance.timeOrigin + performance.now()).toISOString();
       let clock = own.clock;
       for (const [index, proposed] of sequence.entries()) {
         const effectiveStamp = Math.max(clock.since ?? 0, moveStamps?.[index] ?? stamp);
@@ -137,8 +140,10 @@ function App() {
         const move = next.move({ from, to, promotion });
         if (clock.automatic && clock.since !== null) clock = pressClock(clock, move.color, next.turn(), effectiveStamp);
         else if (!clock.started) clock = { ...clock, active: next.turn() };
+        const evidenceStamp = evidenceStamps?.[index];
         records.push({ stamp: new Date(performance.timeOrigin + effectiveStamp).toISOString(), clock: { ...clock.ms },
-          confirmedAt: new Date(performance.timeOrigin + stamp).toISOString(), active: clock.active });
+          confirmedAt, evidenceAt: evidenceStamp === undefined ? undefined : new Date(performance.timeOrigin + evidenceStamp).toISOString(),
+          active: clock.active });
       }
       const result = clock.flagged ? timeoutResult(next, clock.flagged) : resultOf(next);
       next.setHeader('Result', result);
@@ -152,6 +157,7 @@ function App() {
 
   function clearCandidates() {
     latestCandidates.current = [];
+    candidateTiming.current = {};
     setCandidateReady(false);
     setCandidates(previous => previous.length ? [] : previous);
   }
@@ -161,6 +167,7 @@ function App() {
     const update = tracker.current.submit(activeGame, frame);
     setTrackStatus(previous => previous === 'CONFIRMED' && update.state === 'SETTLING' ? previous : update.state);
     if (update.candidates) {
+      candidateTiming.current = { ...update, availableAt: performance.now() };
       setCandidateReady(true);
       if (moveKey(latestCandidates.current) !== moveKey(update.candidates)) {
         latestCandidates.current = update.candidates;
@@ -172,7 +179,10 @@ function App() {
       setCandidates(previous => previous.every(line => line.length === 1 && line[0].promotion)
         ? previous : []);
     } else clearCandidates();
-    if (update.moves && append(update.moves, frame.stamp, update.moveStamps)) setConfirmation(update.latency ?? 0);
+    if (update.moves && append(update.moves, frame.stamp, update.moveStamps, update.evidenceStamps)) {
+      setConfirmation(update.latency ?? 0);
+      setMotionConfirmation(update.motionAt === undefined ? null : performance.now() - update.motionAt);
+    }
     if (update.state === 'RECALIBRATION_REQUIRED') setTracking(false);
   });
 
@@ -311,6 +321,8 @@ function App() {
   function pauseTracking() {
     setTracking(false);
     clearCandidates();
+    setMotionConfirmation(null);
+    setConfirmation(0);
     tracker.current.reset();
   }
   function reroute(next: GameMode) {
@@ -433,10 +445,20 @@ function App() {
     ['processingFps', cornerOrder && vision.stats.processing ? vision.stats.processing.toFixed(1) : '—'],
     ['acquisitionMs', vision.stats.acquisition ? vision.stats.acquisition.toFixed(1) + ' ms' : '—'],
     ['processingMs', cornerOrder && vision.stats.latency ? vision.stats.latency.toFixed(1) + ' ms' : '—'],
+    ['readbackMs', vision.stats.readback ? vision.stats.readback.toFixed(1) + ' ms' : '—'],
+    ['visionMs', vision.stats.vision ? vision.stats.vision.toFixed(1) + ' ms' : '—'],
     ['confirmationMs', confirmation ? Math.round(confirmation) + ' ms' : '—'],
+    ['motionConfirmationMs', motionConfirmation === null ? '—' : Math.round(motionConfirmation) + ' ms'],
+    ['presentationGaps', settings ? String(vision.stats.presentationGaps) : '—'],
+    ['backpressure', settings ? String(vision.stats.backpressure) : '—'],
+    ['transferFailures', settings ? String(vision.stats.transferFailures) : '—'],
+    ['frameTransport', vision.stats.transport === 'videoFrame' ? 'VideoFrame → OffscreenCanvas' : vision.stats.transport === 'imageData' ? 'Canvas → ImageData' : '—'],
+    ['occupancyConfidence', vision.stats.occupancyConfidence === null ? '—' : Math.round(vision.stats.occupancyConfidence * 100) + '%'],
+    ['uncertainSquares', vision.stats.uncertain === null ? '—' : vision.stats.uncertain + ' / 64'],
     ['dropped', settings ? String(vision.stats.dropped) : '—'],
     ['memory', vision.stats.memory ? (vision.stats.memory / (1024 * 1024)).toFixed(1) + ' MiB' : '—'],
   ];
+  const readyForConfirmation = candidateReady && performance.now() - (candidateTiming.current.availableAt ?? -Infinity) <= 1000;
   const measures = (items: typeof diagnostics) => <dl className="measurements">{items.map(([key, value]) =>
     <div key={key}><dt>{t(key)}</dt><dd>{value}</dd></div>)}</dl>;
   return <div className={'app view-' + view}>
@@ -537,12 +559,19 @@ function App() {
               {(['moves', 'analysis', 'diagnostics'] as const).map(key => <button key={key} aria-pressed={panel === key}
                 className={panel === key ? 'selected' : ''} onClick={() => setPanel(key)}>{t(key)}</button>)}
             </div>
-            {!!candidates.length && <div className="decision" role="group" aria-label={t('AMBIGUOUS')} aria-busy={!candidateReady}>
+            {!!candidates.length && <div className="decision" role="group" aria-label={t('AMBIGUOUS')} aria-busy={!readyForConfirmation}>
               <strong>{t(candidates.every(s => s[0]?.promotion) ? 'promotion' : 'AMBIGUOUS')}</strong>
-              <div className="button-row">{candidates.map(sequence => <button disabled={!candidateReady} key={sequence.map(m => m.lan).join(' ')}
+              <div className="button-row">{candidates.map(sequence => <button disabled={!readyForConfirmation} key={sequence.map(m => m.lan).join(' ')}
                 onClick={() => {
-                  if (!latestCandidates.current.includes(sequence)) return;
-                  if (append(sequence)) { clearCandidates(); tracker.current.reset(); setTrackStatus('CONFIRMED'); }
+                  if (!latestCandidates.current.includes(sequence) || performance.now() - (candidateTiming.current.availableAt ?? -Infinity) > 1000) return;
+                  const { evidenceStamps, motionAt } = candidateTiming.current;
+                  if (append(sequence, performance.now(), undefined, evidenceStamps)) {
+                    setMotionConfirmation(motionAt === undefined ? null : performance.now() - motionAt);
+                    setConfirmation(0);
+                    clearCandidates();
+                    tracker.current.reset();
+                    setTrackStatus('CONFIRMED');
+                  }
                 }}>{sequence.length === 1 && sequence[0].promotion ? t(sequence[0].promotion as Choice) : sequence.map(m => m.san).join(' ')}</button>)}</div>
             </div>}
             {panel === 'moves' && <>

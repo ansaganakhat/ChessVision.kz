@@ -43,3 +43,14 @@ The live run recorded d5 in 400 ms and exd5 in 333 ms. Verified both automatic c
 
 - [x] Profile frame capture, processing, stabilization, matching, UI and clock handoff.
 - [x] Final release candidate passes build, typecheck, 26 unit tests and five browser tests.
+
+
+## Live tracking release after 6faab00
+
+- [x] Profile USB frame transport, readback and vision with both 2592 × 1944 and 1280 × 960.
+- [x] Skip full-board materialization during tracking and verify exact descriptor parity.
+- [x] Bound frame processing to a single in-flight frame and select transport using local timings.
+- [x] Expose frame gaps, worker skips, transfer failures, frame timings, motion and occupancy diagnostics.
+- [x] Preserve separate evidence, confirmation and clock timestamps with SAN.
+- [x] Prepare the controlled physical USB acceptance protocol.
+- [ ] Run the protocol with independently measured physical move intervals. No new physical move or 30 FPS result was established by the static benchmark.- [x] Final candidate passes typecheck, production build, 28 unit, six browser and four legacy Python tests.

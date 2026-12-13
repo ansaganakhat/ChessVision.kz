@@ -4,7 +4,7 @@ import type { Observation, SquareFeature, SquareState } from './vision';
 
 export type TrackingState = 'IDLE' | 'MOTION' | 'SETTLING' | 'CANDIDATE' | 'CONFIRMED' |
   'AMBIGUOUS' | 'OCCLUDED' | 'ILLEGAL' | 'CAMERA_LOST' | 'RECALIBRATION_REQUIRED';
-export type TrackerUpdate = { state: TrackingState; moves?: Move[]; candidates?: Move[][]; latency?: number; moveStamps?: number[] };
+export type TrackerUpdate = { state: TrackingState; moves?: Move[]; candidates?: Move[][]; latency?: number; moveStamps?: number[]; evidenceStamps?: Array<number | undefined>; motionAt?: number };
 
 export function positionPattern(fen: string): SquareState[] {
   return [...fen.split(' ')[0].replaceAll('/', '')].flatMap<SquareState>(part =>
@@ -39,6 +39,8 @@ const same = (a: Observation, b: Observation) => a.squares.every((s, i) => s.sta
 export class MoveTracker {
   private recent: Observation[] = [];
   private stableAt = 0;
+  private stableFrames = 0;
+  private motionAt: number | undefined;
   private shiftedAt: number | undefined;
   private locked = false;
   private baseline?: SquareFeature[];
@@ -50,6 +52,8 @@ export class MoveTracker {
   reset(baseline?: SquareFeature[]) {
     this.recent = [];
     this.stableAt = 0;
+    this.stableFrames = 0;
+    this.motionAt = undefined;
     this.shiftedAt = undefined;
     this.locked = false;
     this.baseline = baseline;
@@ -63,6 +67,7 @@ export class MoveTracker {
     if (this.locked) return { state: 'RECALIBRATION_REQUIRED' };
     if (reading.shifted && reading.motion < 0.055) {
       this.shiftedAt ??= reading.stamp;
+      this.motionAt = undefined;
       this.stableAt = reading.stamp;
       this.signature = '';
       this.recovery = undefined;
@@ -75,9 +80,11 @@ export class MoveTracker {
     this.shiftedAt = undefined;
     const previous = this.recent.at(-1);
     if (previous && reading.stamp <= previous.stamp) return { state: 'SETTLING' };
+    if (previous && reading.stamp - previous.stamp > 650) this.motionAt = undefined;
     this.recent.push(reading);
     while (this.recent.length > 96 || this.recent[0].stamp < reading.stamp - 2600) this.recent.shift();
     if (reading.occluded || reading.motion > 0.035) {
+      this.motionAt ??= reading.stamp;
       this.stableAt = reading.stamp;
       this.signature = '';
       this.recovery = undefined;
@@ -89,26 +96,28 @@ export class MoveTracker {
     if (signature !== this.signature || (previous && reading.stamp - previous.stamp > 650)) {
       this.signature = signature;
       this.stableAt = reading.stamp;
+      this.stableFrames = 0;
     }
     const duration = reading.stamp - this.stableAt;
-    const stableFrames = this.recent.filter(frame => frame.stamp >= this.stableAt).length;
-    if (stableFrames < 3 || duration < 160) return { state: 'SETTLING' };
+    this.stableFrames++;
+    if (this.stableFrames < 3 || duration < 160) return { state: 'SETTLING' };
     if (match(expected, reading.squares, expected)) {
       this.baseline = reading.squares;
+      this.motionAt = undefined;
       return { state: 'IDLE' };
     }
     if (duration < 330) return { state: 'CANDIDATE' };
     if (game.isGameOver() || game.fen() === this.lastCommittedFen) return { state: 'IDLE' };
     const legal = legalMatches(game, reading.squares, this.baseline);
     if (legal.length === 1) return this.confirm(game, legal, reading, duration);
-    if (legal.length > 1) return { state: 'AMBIGUOUS', candidates: legal.map(move => [move]) };
+    if (legal.length > 1) return { state: 'AMBIGUOUS', candidates: legal.map(move => [move]), evidenceStamps: [this.stableAt], motionAt: this.motionAt };
 
     const key = game.fen() + ':' + signature + ':' + this.stableAt;
     if (this.recovery?.key === key) return this.recovery.result;
     const recovery = this.recover(game, reading);
     if (recovery.proven.length === 1) return this.confirm(game, recovery.proven[0].moves, reading, duration, [recovery.proven[0].stamp, reading.stamp]);
     const result: TrackerUpdate = recovery.possible.length
-      ? { state: 'AMBIGUOUS', candidates: recovery.possible.slice(0, 8) }
+      ? { state: 'AMBIGUOUS', candidates: recovery.possible.slice(0, 8), evidenceStamps: [undefined, this.stableAt], motionAt: this.motionAt }
       : { state: 'ILLEGAL' };
     this.recovery = { key, result };
     return result;
@@ -120,7 +129,10 @@ export class MoveTracker {
     this.baseline = reading.squares;
     this.recent = [];
     this.signature = '';
-    return { state: 'CONFIRMED', moves, latency, moveStamps };
+    const evidenceStamps = moveStamps ? [moveStamps[0], this.stableAt] : [this.stableAt];
+    const motionAt = this.motionAt;
+    this.motionAt = undefined;
+    return { state: 'CONFIRMED', moves, latency, moveStamps, evidenceStamps, motionAt };
   }
 
   private recover(game: Chess, reading: Observation) {

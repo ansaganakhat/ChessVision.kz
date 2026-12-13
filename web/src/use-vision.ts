@@ -3,7 +3,13 @@ import { BOARD_SIZE, type Point } from './geometry';
 import type { Observation, SquareState, VisionModel } from './vision';
 import type { Scan, ScanResult, WorkerInput, WorkerOutput } from './vision.worker';
 
-const emptyStats = { capture: 0, processing: 0, latency: 0, acquisition: 0, dropped: 0, memory: 0 };
+const emptyStats = { capture: 0, processing: 0, latency: 0, acquisition: 0, dropped: 0,
+  presentationGaps: 0, backpressure: 0, transferFailures: 0, readback: 0, vision: 0,
+  occupancyConfidence: null as number | null, uncertain: null as number | null,
+  transport: null as 'videoFrame' | 'imageData' | null, memory: 0 };
+const probeSize = 8;
+const medianTail = (samples: number[]) => [...samples.slice(2)].sort((a, b) => a - b)[Math.floor((samples.length - 2) / 2)];
+
 export function useVision(video: React.RefObject<HTMLVideoElement>, active: boolean, corners: Point[] | null,
   model: VisionModel | null, showPreview: boolean, onReading: (reading: Observation) => void) {
   const worker = useRef<Worker | null>(null);
@@ -25,8 +31,15 @@ export function useVision(video: React.RefObject<HTMLVideoElement>, active: bool
     const instance = new Worker(new URL('./vision.worker.ts', import.meta.url), { type: 'module' });
     worker.current = instance;
     let running = true, busy = false, frameId = 0, observed = 0, framesIn = 0, framesOut = 0;
-    let lastVideoStamp = -1, lastSubmitted = -Infinity, lastPresented = 0, lastReport = performance.now();
-    let dropped = 0, latency = 0, acquisition = 0, timedFrames = 0;
+    let lastVideoStamp = -1, lastPresented = 0, lastReport = performance.now();
+    let presentationGaps = 0, backpressure = 0, transferFailures = 0, latency = 0, acquisition = 0, timedFrames = 0;
+    let readback = 0, vision = 0, localReadback = 0, submittedAt = 0;
+    let occupancyConfidence: number | null = null, uncertain: number | null = null;
+    let transport: typeof emptyStats.transport = null;
+    let transferable = typeof VideoFrame === 'function' && typeof OffscreenCanvas === 'function';
+    let useTransfer = transferable;
+    let selected = !transferable;
+    const probes = { videoFrame: [] as number[], imageData: [] as number[], mainReadback: [] as number[] };
     setStats(emptyStats);
     setWorkerError(false);
 
@@ -42,13 +55,52 @@ export function useVision(video: React.RefObject<HTMLVideoElement>, active: bool
       }
       busy = false;
       if (data.generation !== sequence.current) return;
-      framesOut++;
-      latency += data.duration;
+      if (data.fallback) {
+        transferFailures++;
+        transferable = false;
+        useTransfer = false;
+        selected = true;
+        return;
+      }
+      if (!selected && data.observation && !data.observation.occluded && !data.observation.shifted && !pending.current && transport) {
+        probes[transport].push(performance.now() - submittedAt);
+        if (transport === 'videoFrame' && probes.videoFrame.length === probeSize) useTransfer = false;
+        if (transport === 'imageData') {
+          probes.mainReadback.push(localReadback);
+          if (probes.mainReadback.filter(ms => ms > 30).length >= 2) {
+            useTransfer = true;
+            selected = true;
+          } else if (probes.imageData.length === probeSize) {
+            useTransfer = !(medianTail(probes.mainReadback) <= 24 &&
+              medianTail(probes.imageData) < medianTail(probes.videoFrame) * 0.85);
+            selected = true;
+          }
+        }
+      }
+      if (data.processed) {
+        framesOut++;
+        latency += data.duration;
+        readback += data.readback + localReadback;
+        vision += data.vision;
+      }
 
       if (data.preview) {
         canvas.current?.getContext('2d')?.putImageData(new ImageData(data.preview as Uint8ClampedArray<ArrayBuffer>, BOARD_SIZE, BOARD_SIZE), 0, 0);
       }
-      if (data.observation) callback.current(data.observation);
+      if (data.observation) {
+        const squares = data.observation.squares;
+        if (data.observation.occluded || data.observation.shifted) {
+          uncertain = null;
+          occupancyConfidence = null;
+        } else {
+          uncertain = squares.filter(square => square.state === '*' || square.state === '?').length;
+          occupancyConfidence = squares.reduce((sum, square) => {
+            if (square.state === '*' || square.state === '?') return sum;
+            return sum + (square.state === '-' ? square.confidence : Math.min(1, 0.5 + square.occupancy));
+          }, 0) / squares.length;
+        }
+        callback.current(data.observation);
+      }
     };
     instance.onerror = () => {
       setWorkerError(true);
@@ -57,6 +109,25 @@ export function useVision(video: React.RefObject<HTMLVideoElement>, active: bool
       running = false;
     };
     const native = typeof source.requestVideoFrameCallback === 'function';
+    const statsTimer = window.setInterval(() => {
+      const now = performance.now();
+      if (framesOut === 0) { occupancyConfidence = null; uncertain = null; }
+      const elapsed = (now - lastReport) / 1000;
+      const memory = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory;
+      setStats({ capture: framesIn / elapsed, processing: framesOut / elapsed,
+        latency: framesOut ? latency / framesOut : 0, acquisition: timedFrames ? acquisition / timedFrames : 0,
+        dropped: presentationGaps + backpressure + transferFailures, presentationGaps, backpressure, transferFailures, transport,
+        readback: framesOut ? readback / framesOut : 0, vision: framesOut ? vision / framesOut : 0,
+        occupancyConfidence, uncertain, memory: memory?.usedJSHeapSize ?? 0 });
+      lastReport = now;
+      framesIn = 0;
+      framesOut = 0;
+      latency = 0;
+      readback = 0;
+      vision = 0;
+      acquisition = 0;
+      timedFrames = 0;
+    }, 700);
     const tick = (now: number, metadata?: VideoFrameCallbackMetadata) => {
       if (!running) return;
       frameId = native ? source.requestVideoFrameCallback(tick) : requestAnimationFrame(tick);
@@ -69,47 +140,50 @@ export function useVision(video: React.RefObject<HTMLVideoElement>, active: bool
       lastPresented = total;
       framesIn += arrivals;
       if (metadata?.captureTime !== undefined) {
-        acquisition += Math.max(0, now - metadata.captureTime);
+        acquisition += Math.max(0, performance.now() - metadata.captureTime);
         timedFrames++;
       }
-      dropped += arrivals - 1;
-      if (now - lastReport >= 700) {
-        const elapsed = (now - lastReport) / 1000;
-        const memory = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory;
-        setStats({ capture: framesIn / elapsed, processing: framesOut / elapsed,
-          latency: framesOut ? latency / framesOut : 0, acquisition: timedFrames ? acquisition / timedFrames : 0, dropped, memory: memory?.usedJSHeapSize ?? 0 });
-        lastReport = now;
-        framesIn = 0;
-        framesOut = 0;
-        latency = 0;
-        acquisition = 0;
-        timedFrames = 0;
-      }
-      if (busy || now - lastSubmitted < 30.5) { dropped++; return; }
+      presentationGaps += arrivals - 1;
+      if (busy) { backpressure++; return; }
       const width = Math.min(960, source.videoWidth);
       const height = Math.round(width * source.videoHeight / source.videoWidth);
       if (!width || !height) return;
       const info = { type: 'frame', generation: sequence.current, width, height, stamp: now } as const;
       busy = true;
-      lastSubmitted = now;
-      if (typeof VideoFrame === 'function' && typeof OffscreenCanvas === 'function') {
+      localReadback = 0;
+      submittedAt = performance.now();
+      if (source.videoWidth * source.videoHeight > 1920 * 1080) {
+        useTransfer = transferable;
+        selected = true;
+      }
+      if (useTransfer) {
         let frame: VideoFrame | undefined;
         try {
           frame = new VideoFrame(source, { timestamp: Math.round(media * 1_000_000) });
+          transport = 'videoFrame';
           instance.postMessage({ ...info, frame } satisfies WorkerInput, [frame]);
           return;
-        } catch { frame?.close(); }
+        } catch { frame?.close(); transferable = false; useTransfer = false; selected = true; }
       }
       if (capture.width !== width || capture.height !== height) { capture.width = width; capture.height = height; }
-      ctx.drawImage(source, 0, 0, width, height);
-      const { data } = ctx.getImageData(0, 0, width, height);
-      instance.postMessage({ ...info, data } satisfies WorkerInput, [data.buffer]);
+      const readbackStarted = performance.now();
+      try {
+        ctx.drawImage(source, 0, 0, width, height);
+        const { data } = ctx.getImageData(0, 0, width, height);
+        localReadback = performance.now() - readbackStarted;
+        transport = 'imageData';
+        instance.postMessage({ ...info, data } satisfies WorkerInput, [data.buffer]);
+      } catch {
+        transferFailures++;
+        busy = false;
+      }
     };
     frameId = native ? source.requestVideoFrameCallback(tick) : requestAnimationFrame(tick);
     return () => {
       running = false;
       if (native) source.cancelVideoFrameCallback(frameId);
       else cancelAnimationFrame(frameId);
+      window.clearInterval(statsTimer);
       instance.terminate();
       worker.current = null;
       pending.current = null;
@@ -119,6 +193,7 @@ export function useVision(video: React.RefObject<HTMLVideoElement>, active: bool
   useEffect(() => {
     sequence.current += 1;
     pending.current = null;
+    setStats(previous => ({ ...previous, occupancyConfidence: null, uncertain: null }));
     worker.current?.postMessage({ type: 'configure', generation: sequence.current, corners, model,
       preview: showPreview } satisfies WorkerInput);
   }, [active, corners, model, showPreview]);
