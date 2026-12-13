@@ -78,7 +78,7 @@ async function manualCorners(page: Page) {
 }
 
 test('fixture camera, calibration, legal capture, occlusion, realignment and disconnect', async ({ page }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(150_000);
   await installFixture(page);
   await connect(page);
   await expect(page.getByRole('combobox', { name: 'Camera', exact: true })).toHaveValue('fixture-usb');
@@ -140,6 +140,48 @@ test('fixture camera, calibration, legal capture, occlusion, realignment and dis
   await expect(page.getByRole('button', { name: 'Reconnect' })).toBeEnabled();
   await page.reload();
   await expect(page.getByTestId('move-list')).toContainText('exd5');
+  await page.getByRole('button', { name: 'Correct position' }).click();
+  const correction = page.getByRole('dialog');
+  const promoFen = '4k2r/3P4/8/8/8/8/8/5RK1';
+  await correction.getByRole('textbox', { name: 'FEN position' }).fill(promoFen + ' w - - 0 1');
+  await correction.getByRole('button', { name: 'Start from FEN' }).click();
+  await page.evaluate(fen => window.cameraFixture.put(fen), promoFen);
+  await page.getByRole('button', { name: 'Start Setup' }).click();
+  await page.getByRole('button', { name: 'Enable camera' }).click();
+  await page.getByRole('button', { name: 'Verify saved calibration' }).click();
+  await page.getByRole('button', { name: 'Verify position' }).click();
+  await page.getByRole('button', { name: 'Start Game' }).click();
+  await page.getByRole('button', { name: 'Pause tracking' }).waitFor();
+  await page.evaluate(() => window.cameraFixture.put('3Nk2r/8/8/8/8/8/8/5RK1'));
+  const knight = page.locator('.decision').getByRole('button', { name: 'Knight' });
+  await expect(knight).toBeEnabled();
+  await page.evaluate(() => window.cameraFixture.hand(true));
+  await expect(knight).toBeDisabled();
+  await expect(knight).toBeVisible();
+  await expect(page.getByTestId('move-list').getByRole('button')).toHaveCount(0);
+  await page.evaluate(() => window.cameraFixture.hand(false));
+  await expect(knight).toBeEnabled();
+  await knight.click();
+  await expect(page.getByTestId('move-list').getByRole('button')).toHaveCount(1);
+  await expect(page.locator('[data-square="d8"] [data-piece="wN"]')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Correct position' }).click();
+  await correction.getByRole('textbox', { name: 'FEN position' }).fill(START + ' w KQkq - 0 1');
+  await correction.getByRole('button', { name: 'Start from FEN' }).click();
+  await page.evaluate(fen => window.cameraFixture.put(fen), START);
+  await page.getByRole('button', { name: 'Resync and resume' }).click();
+  await page.getByRole('button', { name: 'Pause tracking' }).waitFor();
+  for (const [fen, san] of [
+    ['rnbqkbnr/pppppppp/8/8/8/5P2/PPPPP1PP/RNBQKBNR', 'f3'],
+    ['rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR', 'e5'],
+    ['rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR', 'g4'],
+    ['rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR', 'Qh4#'],
+  ]) {
+    await page.evaluate(fen => window.cameraFixture.put(fen), fen);
+    await expect(page.getByTestId('move-list').getByText(san, { exact: true })).toHaveCount(1);
+  }
+  await expect(page.getByText('Checkmate', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('move-list').getByRole('button')).toHaveCount(4);
 });
 
 for (const [name, message] of [

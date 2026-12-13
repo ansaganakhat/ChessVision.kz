@@ -99,6 +99,7 @@ const language = {
   captureFps: ['Capture FPS', 'Камера FPS', 'FPS камеры'],
   processingFps: ['Processing FPS', 'Өңдеу FPS', 'FPS обработки'],
   requestedTrack: ['Track FPS', 'Камераның FPS параметрі', 'FPS видеодорожки'],
+  acquisitionMs: ['Camera to browser', 'Камерадан браузерге', 'От камеры до браузера'],
   processingMs: ['Worker time', 'Жұмысшы уақыты', 'Время обработки'],
   confirmationMs: ['Stable to confirmed', 'Тұрақтанудан растауға дейін', 'От стабилизации до подтверждения'],
   dropped: ['Skipped frames', 'Өткізілген кадрлар', 'Пропущенные кадры'],

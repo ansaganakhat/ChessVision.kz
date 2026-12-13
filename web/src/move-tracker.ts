@@ -4,7 +4,7 @@ import type { Observation, SquareFeature, SquareState } from './vision';
 
 export type TrackingState = 'IDLE' | 'MOTION' | 'SETTLING' | 'CANDIDATE' | 'CONFIRMED' |
   'AMBIGUOUS' | 'OCCLUDED' | 'ILLEGAL' | 'CAMERA_LOST' | 'RECALIBRATION_REQUIRED';
-export type TrackerUpdate = { state: TrackingState; moves?: Move[]; candidates?: Move[][]; latency?: number };
+export type TrackerUpdate = { state: TrackingState; moves?: Move[]; candidates?: Move[][]; latency?: number; moveStamps?: number[] };
 
 export function positionPattern(fen: string): SquareState[] {
   return [...fen.split(' ')[0].replaceAll('/', '')].flatMap<SquareState>(part =>
@@ -106,7 +106,7 @@ export class MoveTracker {
     const key = game.fen() + ':' + signature + ':' + this.stableAt;
     if (this.recovery?.key === key) return this.recovery.result;
     const recovery = this.recover(game, reading);
-    if (recovery.proven.length === 1) return this.confirm(game, recovery.proven[0], reading, duration);
+    if (recovery.proven.length === 1) return this.confirm(game, recovery.proven[0].moves, reading, duration, [recovery.proven[0].stamp, reading.stamp]);
     const result: TrackerUpdate = recovery.possible.length
       ? { state: 'AMBIGUOUS', candidates: recovery.possible.slice(0, 8) }
       : { state: 'ILLEGAL' };
@@ -114,21 +114,21 @@ export class MoveTracker {
     return result;
   }
 
-  private confirm(game: Chess, moves: Move[], reading: Observation, latency: number): TrackerUpdate {
+  private confirm(game: Chess, moves: Move[], reading: Observation, latency: number, moveStamps?: number[]): TrackerUpdate {
     this.lastCommittedFen = game.fen();
     this.committedAt = reading.stamp;
     this.baseline = reading.squares;
     this.recent = [];
     this.signature = '';
-    return { state: 'CONFIRMED', moves, latency };
+    return { state: 'CONFIRMED', moves, latency, moveStamps };
   }
 
   private recover(game: Chess, reading: Observation) {
-    const proven: Move[][] = [], possible: Move[][] = [];
+    const proven: Array<{ moves: Move[]; stamp: number }> = [], possible: Move[][] = [];
     const frames = this.recent.filter((f, i, all) => {
       const previous = all[i - 1];
       return previous && previous.stamp >= this.committedAt && f.stamp < this.stableAt &&
-        f.stamp - previous.stamp <= 160 && !f.occluded && !previous.occluded &&
+        f.stamp - previous.stamp <= 400 && !f.shifted && !previous.shifted && !f.occluded && !previous.occluded &&
         f.motion < 0.035 && previous.motion < 0.035 && same(f, previous);
     });
     const initial = positionPattern(game.fen());
@@ -136,12 +136,12 @@ export class MoveTracker {
       const middle = positionPattern(first.after);
       const afterOne = new Chess(first.after);
       if (afterOne.isGameOver()) continue;
-      const witnessed = frames.some(f => match(middle, f.squares, initial, this.baseline));
+      const witnessed = frames.find(f => match(middle, f.squares, initial, this.baseline));
       for (const second of afterOne.moves({ verbose: true })) {
         if (!match(positionPattern(second.after), reading.squares, middle)) continue;
         const sequence = [first, second];
         possible.push(sequence);
-        if (witnessed) proven.push(sequence);
+        if (witnessed) proven.push({ moves: sequence, stamp: witnessed.stamp });
       }
     }
     return { proven, possible };

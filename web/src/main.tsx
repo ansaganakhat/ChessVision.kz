@@ -39,6 +39,11 @@ function sampleGame(index: number) {
   return newSession('demo', game, true);
 }
 
+function timeoutResult(game: Chess, flagged: Color) {
+  const otherHasMaterial = game.board().flat().some(piece => piece && piece.color !== flagged && piece.type !== 'k');
+  return otherHasMaterial ? flagged === 'w' ? '0-1' : '1-0' : '1/2-1/2';
+}
+
 function gameStatus(game: Chess, session: Session): Key {
   if (session.clock.flagged) return 'timeout';
   if (game.isCheckmate()) return 'mate';
@@ -76,6 +81,7 @@ function App() {
   const [confirmation, setConfirmation] = useState(0);
   const [candidates, setCandidates] = useState<Move[][]>([]);
   const latestCandidates = useRef<Move[][]>([]);
+  const [candidateReady, setCandidateReady] = useState(false);
   const [promotion, setPromotion] = useState<InputMove | null>(null);
   const [selected, setSelected] = useState<Square | null>(null);
   const [legacyAddress, setLegacyAddress] = useState((import.meta.env.VITE_CHESSVISION_WS as string || '').trim());
@@ -109,43 +115,45 @@ function App() {
     const own = current.current;
     if (clock.flagged && !own.finished) {
       const next = parsePgn(own.pgn);
-      const hasPieces = next.board().flat().some(p => p && p.color !== clock.flagged && p.type !== 'k');
-      next.setHeader('Result', !hasPieces ? '1/2-1/2' : clock.flagged === 'w' ? '0-1' : '1-0');
+      next.setHeader('Result', timeoutResult(next, clock.flagged));
       commit({ ...own, pgn: next.pgn(), clock, finished: true, updated: new Date().toISOString() });
       clearCandidates();
     } else commit({ ...own, clock, updated: new Date().toISOString() });
   }
 
-  function append(sequence: InputMove[], stamp = performance.now()) {
+  function append(sequence: InputMove[], stamp = performance.now(), moveStamps?: number[]) {
     const own = current.current;
     if (own.finished) return false;
     try {
       const next = parsePgn(own.pgn);
       const records = [...own.records];
-      let clock = snapshot(own.clock, stamp);
-      if (clock.flagged) { changeClock(clock); return false; }
-      for (const proposed of sequence) {
+      let clock = own.clock;
+      for (const [index, proposed] of sequence.entries()) {
+        const effectiveStamp = Math.max(clock.since ?? 0, moveStamps?.[index] ?? stamp);
+        clock = snapshot(clock, effectiveStamp);
+        if (clock.flagged) break;
         if (next.isGameOver()) return false;
         const { from, to, promotion } = proposed;
         const move = next.move({ from, to, promotion });
-        if (clock.automatic && clock.since !== null) clock = pressClock(clock, move.color, next.turn(), stamp);
+        if (clock.automatic && clock.since !== null) clock = pressClock(clock, move.color, next.turn(), effectiveStamp);
         else if (!clock.started) clock = { ...clock, active: next.turn() };
-        records.push({ stamp: new Date(performance.timeOrigin + stamp).toISOString(), clock: { ...clock.ms } });
+        records.push({ stamp: new Date(performance.timeOrigin + effectiveStamp).toISOString(), clock: { ...clock.ms },
+          confirmedAt: new Date(performance.timeOrigin + stamp).toISOString(), active: clock.active });
       }
-      const result = resultOf(next);
+      const result = clock.flagged ? timeoutResult(next, clock.flagged) : resultOf(next);
       next.setHeader('Result', result);
       commit({ ...own, mode, pgn: next.pgn(), records, clock: result === '*' ? clock : pauseClock(clock, stamp),
         updated: new Date().toISOString(), finished: result !== '*' });
       setPly(null);
       setSelected(null);
-      return true;
+      return records.length > own.records.length;
     } catch { return false; }
   }
 
   function clearCandidates() {
-    if (!latestCandidates.current.length) return;
     latestCandidates.current = [];
-    setCandidates([]);
+    setCandidateReady(false);
+    setCandidates(previous => previous.length ? [] : previous);
   }
   const vision = useVision(video, mode === 'browser' && !!settings, cornerOrder, model, wizard && phase >= 2, frame => {
     if (phase !== 7 || !tracking || current.current.finished) return;
@@ -153,12 +161,18 @@ function App() {
     const update = tracker.current.submit(activeGame, frame);
     setTrackStatus(previous => previous === 'CONFIRMED' && update.state === 'SETTLING' ? previous : update.state);
     if (update.candidates) {
+      setCandidateReady(true);
       if (moveKey(latestCandidates.current) !== moveKey(update.candidates)) {
         latestCandidates.current = update.candidates;
         setCandidates(update.candidates);
       }
+    } else if (['MOTION', 'SETTLING', 'CANDIDATE', 'OCCLUDED'].includes(update.state)) {
+      latestCandidates.current = [];
+      setCandidateReady(false);
+      setCandidates(previous => previous.every(line => line.length === 1 && line[0].promotion)
+        ? previous : []);
     } else clearCandidates();
-    if (update.moves && append(update.moves, frame.stamp)) setConfirmation(update.latency ?? 0);
+    if (update.moves && append(update.moves, frame.stamp, update.moveStamps)) setConfirmation(update.latency ?? 0);
     if (update.state === 'RECALIBRATION_REQUIRED') setTracking(false);
   });
 
@@ -192,8 +206,7 @@ function App() {
     if (settings && !vision.workerError) return;
     setTracking(false);
     setReading(false);
-    latestCandidates.current = [];
-    setCandidates([]);
+    clearCandidates();
     if (phase === 7 || !settings && phase > 1) {
       setTrackStatus('CAMERA_LOST');
       if (!vision.workerError) setPhase(1);
@@ -418,6 +431,7 @@ function App() {
     ['requestedTrack', settings?.frameRate?.toFixed(1) ?? '—'],
     ['captureFps', vision.stats.capture ? vision.stats.capture.toFixed(1) : '—'],
     ['processingFps', cornerOrder && vision.stats.processing ? vision.stats.processing.toFixed(1) : '—'],
+    ['acquisitionMs', vision.stats.acquisition ? vision.stats.acquisition.toFixed(1) + ' ms' : '—'],
     ['processingMs', cornerOrder && vision.stats.latency ? vision.stats.latency.toFixed(1) + ' ms' : '—'],
     ['confirmationMs', confirmation ? Math.round(confirmation) + ' ms' : '—'],
     ['dropped', settings ? String(vision.stats.dropped) : '—'],
@@ -523,9 +537,9 @@ function App() {
               {(['moves', 'analysis', 'diagnostics'] as const).map(key => <button key={key} aria-pressed={panel === key}
                 className={panel === key ? 'selected' : ''} onClick={() => setPanel(key)}>{t(key)}</button>)}
             </div>
-            {!!candidates.length && <div className="decision" role="group" aria-label={t('AMBIGUOUS')}>
+            {!!candidates.length && <div className="decision" role="group" aria-label={t('AMBIGUOUS')} aria-busy={!candidateReady}>
               <strong>{t(candidates.every(s => s[0]?.promotion) ? 'promotion' : 'AMBIGUOUS')}</strong>
-              <div className="button-row">{candidates.map(sequence => <button key={sequence.map(m => m.lan).join(' ')}
+              <div className="button-row">{candidates.map(sequence => <button disabled={!candidateReady} key={sequence.map(m => m.lan).join(' ')}
                 onClick={() => {
                   if (!latestCandidates.current.includes(sequence)) return;
                   if (append(sequence)) { clearCandidates(); tracker.current.reset(); setTrackStatus('CONFIRMED'); }

@@ -137,6 +137,18 @@ describe('vision and legal chess state', () => {
     const result = [0, 250, 670, 1100].map(stamp => tracker.submit(start, { ...image, stamp }));
     expect(result.find(x => x.state === 'CONFIRMED')?.moves?.map(x => x.san)).toEqual(['e4']);
   });
+  it('ignores the measured edge shadow with only two occupied center samples', () => {
+    const position = pattern.map((state, i) => i === 54 ? '-' : state);
+    const shape = describePixels(rendered(position));
+    const g2 = 54 * 100 * 3;
+    for (let p = 0; p < 100; p++) shape.samples[g2 + p * 3] += 4;
+    for (const p of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 19, 20, 29, 30, 22, 23]) {
+      shape.samples[g2 + p * 3] += 100;
+    }
+    const reference = describePixels(rendered(position));
+    const entry = classify(shape, { ...model, reference }, undefined, 100).observation.squares[54];
+    expect(entry.state).toBe('-');
+  });
   it('annotates a verified FEN with a real foreground box for each piece class', () => {
     const boxes = autoAnnotate(describePixels(rendered(pattern)), model, start.fen());
     expect(boxes).toHaveLength(32);
@@ -174,8 +186,43 @@ describe('vision and legal chess state', () => {
     expect(settle(tracker, start, next.fen()).state).toBe('AMBIGUOUS');
     tracker.reset();
     tracker.submit(start, reading(first.fen(), 50));
-    tracker.submit(start, reading(first.fen(), 112));
-    expect(settle(tracker, start, next.fen(), 170).moves?.map(m => m.san)).toEqual(['e4', 'e5']);
+    tracker.submit(start, reading(first.fen(), 280));
+    expect(settle(tracker, start, next.fen(), 360).moves?.map(m => m.san)).toEqual(['e4', 'e5']);
+  });
+  it.each([1000, 750, 500, 250])('replays a %i ms pair with two legal records and distinct clock handoffs', interval => {
+    const game = new Chess();
+    const first = play(game.fen(), 'e4');
+    const second = play(first.fen(), 'e5');
+    const tracker = new MoveTracker();
+    const handoffs: Array<{ san: string; stamp: number; active: string }> = [];
+    let clock = resumeClock(makeClock(5, 0, 'w', true), 0);
+    for (let stamp = 0; stamp <= interval + 700; stamp += 50) {
+      const observed = stamp < 100 ? start : stamp < 100 + interval ? first : second;
+      const update = tracker.submit(game, reading(observed.fen(), stamp));
+      update.moves?.forEach((move, index) => {
+        const at = update.moveStamps?.[index] ?? stamp;
+        game.move(move.lan);
+        clock = pressClock(clock, move.color, game.turn(), at);
+        handoffs.push({ san: move.san, stamp: at, active: clock.active });
+      });
+    }
+    expect(handoffs.map(({ san, active }) => [san, active])).toEqual([['e4', 'b'], ['e5', 'w']]);
+    expect(handoffs[1].stamp).toBeGreaterThan(handoffs[0].stamp);
+    expect(clock.ms.w).toBeLessThan(300000);
+    expect(clock.ms.b).toBeLessThan(300000);
+    expect(game.fen()).toBe(second.fen());
+  });
+  it('replays Fool’s Mate from start through terminal SAN with no repeated move', () => {
+    const game = new Chess();
+    const tracker = new MoveTracker();
+    for (const [index, san] of ['f3', 'e5', 'g4', 'Qh4#'].entries()) {
+      const next = play(game.fen(), san);
+      const update = settle(tracker, game, next.fen(), index * 800);
+      expect(update.moves?.map(move => move.san)).toEqual([san]);
+      game.move(update.moves![0].lan);
+    }
+    expect(game.isCheckmate()).toBe(true);
+    expect(game.history()).toEqual(['f3', 'e5', 'g4', 'Qh4#']);
   });
   it('keeps rule history for mate, stalemate, repetition, fifty-move and insufficient material', () => {
     expect(play(start.fen(), 'f3', 'e5', 'g4', 'Qh4#').isCheckmate()).toBe(true);

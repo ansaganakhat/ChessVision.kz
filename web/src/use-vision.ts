@@ -3,7 +3,7 @@ import { BOARD_SIZE, type Point } from './geometry';
 import type { Observation, SquareState, VisionModel } from './vision';
 import type { Scan, ScanResult, WorkerInput, WorkerOutput } from './vision.worker';
 
-const emptyStats = { capture: 0, processing: 0, latency: 0, dropped: 0, memory: 0 };
+const emptyStats = { capture: 0, processing: 0, latency: 0, acquisition: 0, dropped: 0, memory: 0 };
 export function useVision(video: React.RefObject<HTMLVideoElement>, active: boolean, corners: Point[] | null,
   model: VisionModel | null, showPreview: boolean, onReading: (reading: Observation) => void) {
   const worker = useRef<Worker | null>(null);
@@ -26,7 +26,7 @@ export function useVision(video: React.RefObject<HTMLVideoElement>, active: bool
     worker.current = instance;
     let running = true, busy = false, frameId = 0, observed = 0, framesIn = 0, framesOut = 0;
     let lastVideoStamp = -1, lastSubmitted = -Infinity, lastPresented = 0, lastReport = performance.now();
-    let dropped = 0, processingCost = 0, latency = 0;
+    let dropped = 0, latency = 0, acquisition = 0, timedFrames = 0;
     setStats(emptyStats);
     setWorkerError(false);
 
@@ -44,7 +44,7 @@ export function useVision(video: React.RefObject<HTMLVideoElement>, active: bool
       if (data.generation !== sequence.current) return;
       framesOut++;
       latency += data.duration;
-      processingCost = processingCost * 0.8 + data.duration * 0.2;
+
       if (data.preview) {
         canvas.current?.getContext('2d')?.putImageData(new ImageData(data.preview as Uint8ClampedArray<ArrayBuffer>, BOARD_SIZE, BOARD_SIZE), 0, 0);
       }
@@ -68,19 +68,24 @@ export function useVision(video: React.RefObject<HTMLVideoElement>, active: bool
       const arrivals = lastPresented ? Math.max(1, total - lastPresented) : 1;
       lastPresented = total;
       framesIn += arrivals;
+      if (metadata?.captureTime !== undefined) {
+        acquisition += Math.max(0, now - metadata.captureTime);
+        timedFrames++;
+      }
       dropped += arrivals - 1;
       if (now - lastReport >= 700) {
         const elapsed = (now - lastReport) / 1000;
         const memory = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory;
         setStats({ capture: framesIn / elapsed, processing: framesOut / elapsed,
-          latency: framesOut ? latency / framesOut : 0, dropped, memory: memory?.usedJSHeapSize ?? 0 });
+          latency: framesOut ? latency / framesOut : 0, acquisition: timedFrames ? acquisition / timedFrames : 0, dropped, memory: memory?.usedJSHeapSize ?? 0 });
         lastReport = now;
         framesIn = 0;
         framesOut = 0;
         latency = 0;
+        acquisition = 0;
+        timedFrames = 0;
       }
-      const cadence = Math.max(30.5, Math.min(120, processingCost * 1.25));
-      if (busy || now - lastSubmitted < cadence) { dropped++; return; }
+      if (busy || now - lastSubmitted < 30.5) { dropped++; return; }
       const width = Math.min(960, source.videoWidth);
       const height = Math.round(width * source.videoHeight / source.videoWidth);
       if (!width || !height) return;

@@ -52,6 +52,7 @@ self.onmessage = ({ data }: MessageEvent<WorkerInput>) => {
   const result: Extract<WorkerOutput, { type: 'frame' }> = { type: 'frame', generation: data.generation, duration: 0 };
   try {
     if (!configuration || data.generation !== configuration.generation || !configuration.corners && scan?.scan !== 'auto') return;
+    if (!scan && !configuration.model && (!configuration.preview || data.stamp - lastPreview <= 175)) return;
     let pixels = data.data;
     if (data.frame) {
       if (!raster || raster.width !== data.width || raster.height !== data.height) {

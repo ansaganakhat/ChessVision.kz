@@ -139,7 +139,7 @@ export function calibrate(reference: Descriptor, starting: Descriptor, pattern: 
 function scoreFeatures(features: ReturnType<typeof extract>, model: VisionModel): SquareFeature[] {
   return features.map(({ occupancy, centered, difference, motion, color }) => {
     // A nearby piece can cast a weak shadow into the rim of an empty square.
-    const rimShadow = centered <= 4 && occupancy < 0.19 && difference < 18;
+    const rimShadow = centered <= 7 && occupancy < 0.24 && difference < 22;
     if (occupancy <= 0.075 || rimShadow) return { state: '-', occupancy, difference, motion,
       confidence: Math.max(0.25, 1 - occupancy * 5) };
     if (occupancy < 0.10) return { state: '*', occupancy, difference, motion, confidence: 0 };
